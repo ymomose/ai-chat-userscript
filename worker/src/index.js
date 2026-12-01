@@ -18,7 +18,7 @@
 // by CORS, so no CORS headers are sent: a page's own scripts can't call
 // the API with a stolen token from the browser.
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const MAX_CONVERSATION_BYTES = 20 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const LIST_LIMIT_DEFAULT = 50;
@@ -86,6 +86,19 @@ async function readBody(request, max) {
   const buf = await request.arrayBuffer();
   if (buf.byteLength > max) throw new HttpError(413, 'too_large', `本文が大きすぎます (上限 ${max} バイト)`);
   return buf;
+}
+
+// The request body as something R2 can store, without reading it into
+// this Worker when its length is declared (the usual case): R2 takes the
+// stream as it comes, so a large body costs neither memory nor CPU time
+// here. A body of undeclared length is buffered (bounded by `max`).
+async function bodyForR2(request, max) {
+  const declared = request.headers.get('content-length');
+  const n = declared == null ? NaN : Number(declared);
+  if (Number.isFinite(n) && n > max) throw new HttpError(413, 'too_large', `本文が大きすぎます (上限 ${max} バイト)`);
+  if (Number.isFinite(n) && n >= 0 && request.body) return { body: request.body, bytes: n };
+  const buf = await readBody(request, max);
+  return { body: buf, bytes: buf.byteLength };
 }
 
 async function readJson(request, max) {
@@ -202,10 +215,40 @@ async function getConversation(env, user, convId) {
   });
 }
 
+// The index fields of a conversation being stored. Clients send them in the
+// `X-Aicx-Meta` header (URL-encoded JSON) so the body never has to be
+// parsed here: a transcript of several MB would take longer to parse than
+// the Free plan's CPU time per request allows. Bodies from clients that
+// send no header (userscript 3.2.0 and older) are parsed as before.
+const META_HEADER = 'x-aicx-meta';
+function metaFromHeader(request) {
+  const raw = request.headers.get(META_HEADER);
+  if (!raw) return null;
+  try {
+    const m = JSON.parse(decodeURIComponent(raw));
+    if (m && typeof m === 'object') return m;
+  } catch { /* fall through */ }
+  throw new HttpError(400, 'bad_meta', `${META_HEADER} ヘッダーを解析できません`);
+}
+
 // Stores a conversation unless the stored one is newer (last writer by
 // `updatedAt` wins, so a tab holding a stale copy can't roll it back).
 async function putConversation(request, env, user, convId) {
-  const { buf, value: c } = await readJson(request, MAX_CONVERSATION_BYTES);
+  let c = metaFromHeader(request);
+  let body;
+  let bytes;
+  let msgCount;
+  if (c) {
+    ({ body, bytes } = await bodyForR2(request, MAX_CONVERSATION_BYTES));
+    msgCount = Math.max(0, int(c.msgCount) || 0);
+  } else {
+    const parsed = await readJson(request, MAX_CONVERSATION_BYTES);
+    c = parsed.value;
+    body = parsed.buf;
+    bytes = parsed.buf.byteLength;
+    const msgs = c && Array.isArray(c.messages) ? c.messages : [];
+    msgCount = msgs.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m._synthetic && !m._tool).length;
+  }
   if (!c || typeof c !== 'object' || c.id !== convId) throw new HttpError(400, 'bad_body', '会話の ID が URL と一致しません');
   const host = str(c.host, 255);
   const updatedAt = int(c.updatedAt);
@@ -215,10 +258,9 @@ async function putConversation(request, env, user, convId) {
   if (cur && cur.updated_at > updatedAt) {
     return json({ error: 'conflict', message: 'サーバーにより新しい会話があります', updatedAt: cur.updated_at }, 409);
   }
-  await env.BUCKET.put(convPrefix(user.id, convId) + 'conv.json', buf, {
+  await env.BUCKET.put(convPrefix(user.id, convId) + 'conv.json', body, {
     httpMetadata: { contentType: 'application/json' }
   });
-  const msgs = Array.isArray(c.messages) ? c.messages : [];
   await env.DB.prepare(
     `INSERT INTO conversations (user_id, id, host, title, mode, page_url, page_title, msg_count, bytes, created_at, updated_at)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -231,8 +273,7 @@ async function putConversation(request, env, user, convId) {
      WHERE excluded.updated_at >= conversations.updated_at`
   ).bind(
     user.id, convId, host, str(c.title, 300), str(c.mode, 40), str(c.pageUrl, 2000), str(c.pageTitle, 300),
-    msgs.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m._synthetic && !m._tool).length,
-    buf.byteLength, int(c.createdAt), updatedAt
+    msgCount, bytes, int(c.createdAt), updatedAt
   ).run();
   return json({ ok: true, updatedAt });
 }
@@ -277,11 +318,11 @@ async function stats(env, user) {
 }
 
 async function putAttachment(request, env, user, convId, attId) {
-  const buf = await readBody(request, MAX_ATTACHMENT_BYTES);
-  await env.BUCKET.put(convPrefix(user.id, convId) + 'a/' + attId, buf, {
+  const { body, bytes } = await bodyForR2(request, MAX_ATTACHMENT_BYTES);
+  await env.BUCKET.put(convPrefix(user.id, convId) + 'a/' + attId, body, {
     httpMetadata: { contentType: request.headers.get('content-type') || 'application/json' }
   });
-  return json({ ok: true, bytes: buf.byteLength });
+  return json({ ok: true, bytes });
 }
 
 async function getAttachment(env, user, convId, attId) {

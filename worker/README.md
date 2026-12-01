@@ -103,7 +103,7 @@ npx wrangler deploy
 | GET / DELETE | `/v1/me` | 自分の情報 / アカウントと全データの削除 |
 | GET | `/v1/stats` | 会話数・容量（ドメイン別） |
 | GET | `/v1/conversations?host=&limit=&before=` | 会話の一覧（更新日時の新しい順） |
-| GET / PUT / DELETE | `/v1/conversations/:id` | 会話の取得 / 保存 / 削除。PUT は保存済みのほうが新しい（`updatedAt` が大きい）と 409 を返す |
+| GET / PUT / DELETE | `/v1/conversations/:id` | 会話の取得 / 保存 / 削除。PUT は保存済みのほうが新しい（`updatedAt` が大きい）と 409 を返す。PUT は一覧用の情報（`id`・`host`・`title`・`mode`・`pageUrl`・`pageTitle`・`createdAt`・`updatedAt`・`msgCount`）を URL エンコードした JSON として `X-Aicx-Meta` ヘッダーで受け取り、本文は解析せずに R2 へ保存する（無料プランの CPU 時間 10 ms に収めるため）。ヘッダーがない場合は本文の JSON から読み取る |
 | POST | `/v1/conversations/sweep` | `{ updatedBefore, host?, keep? }` に当てはまる会話の一括削除（保持期限による削除など） |
 | GET / PUT | `/v1/conversations/:id/attachments/:aid` | 添付ファイル |
 | GET | `/v1/settings` | 保存されている設定（`{ entries: [{ key, value, updatedAt }] }`） |

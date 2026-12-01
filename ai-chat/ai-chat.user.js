@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.2.0
+// @version      3.2.1
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -2361,10 +2361,10 @@
       return this._token;
     },
 
-    async call(method, path, body, { token, base } = {}) {
+    async call(method, path, body, { token, base, headers: extra } = {}) {
       if (!_gmXhr) throw new Error('この環境では GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。');
       const t = token !== undefined ? token : await this.token();
-      const headers = { accept: 'application/json' };
+      const headers = Object.assign({ accept: 'application/json' }, extra || {});
       if (t) headers.authorization = `Bearer ${t}`;
       if (body !== undefined) headers['content-type'] = 'application/json';
       const r = await gmRequest({
@@ -2616,7 +2616,8 @@
       const body = this.bodyOf(host, c);
       const sig = this.sigOf(c);
       try {
-        await this.call('PUT', `/v1/conversations/${encodeURIComponent(c.id)}`, JSON.stringify(body));
+        await this.call('PUT', `/v1/conversations/${encodeURIComponent(c.id)}`, JSON.stringify(body),
+          { headers: { 'x-aicx-meta': this.metaHeader(host, c) } });
       } catch (e) {
         if (e.status !== 409) throw e;
         return this.conflict(host, c, (e.data && e.data.updatedAt) || 0);
@@ -2624,6 +2625,19 @@
       c.cloud = { stub: false, sig };
       return 'ok';
     },
+    // What the Worker indexes a conversation by, sent in a header so it
+    // stores the body without parsing it (a Free-plan Worker has 10 ms of
+    // CPU per request, less than parsing a large transcript takes).
+    metaHeader(host, c) {
+      const clip = (v, n) => (v == null ? undefined : String(v).slice(0, n));
+      const msgCount = (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m._synthetic && !m._tool).length;
+      return encodeURIComponent(JSON.stringify({
+        id: c.id, host, title: clip(c.title, 200), mode: c.mode || undefined,
+        pageUrl: clip(c.pageUrl, 1000), pageTitle: clip(c.pageTitle, 200),
+        createdAt: c.createdAt, updatedAt: c.updatedAt, msgCount
+      }));
+    },
+
     // The Worker holds a newer copy. One this page is working on (running,
     // or open in the chat) is the one that should win: it goes up again as
     // the newest. Any other is dropped here; the Worker's list (fetched
