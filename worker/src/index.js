@@ -1,0 +1,349 @@
+// AI Chat Overlay — conversation storage Worker.
+//
+// Keeps each user's conversation transcripts out of the userscript
+// manager's storage (which is loaded into every page in full) so the
+// userscript can fetch a conversation only when it is opened.
+//
+//   D1  users            who may use the Worker (token stored as SHA-256)
+//       conversations    per-user index: host, title, timestamps, sizes
+//   R2  u/<user>/c/<conversation>/conv.json      the conversation
+//       u/<user>/c/<conversation>/a/<attachment> an attachment body
+//
+// Users register themselves with the invite code (secret INVITE_CODE) and
+// get an access token; every other route takes `Authorization: Bearer
+// <token>` and only ever touches that user's data.
+//
+// The userscript calls this through GM_xmlhttpRequest, which is not bound
+// by CORS, so no CORS headers are sent: a page's own scripts can't call
+// the API with a stolen token from the browser.
+
+const VERSION = '1.0.0';
+const MAX_CONVERSATION_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const LIST_LIMIT_DEFAULT = 50;
+const LIST_LIMIT_MAX = 200;
+const SWEEP_BATCH = 100;
+const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const SEEN_EVERY_MS = 3600_000;
+
+class HttpError extends Error {
+  constructor(status, code, message, extra) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
+  status,
+  headers: Object.assign({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, headers)
+});
+
+const log = (level, fields) => {
+  const line = JSON.stringify(Object.assign({ at: new Date().toISOString() }, fields));
+  if (level === 'error') console.error(line); else console.log(line);
+};
+
+// ---------------------------------------------------------------------------
+// Crypto helpers
+// ---------------------------------------------------------------------------
+const enc = new TextEncoder();
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Constant-time comparison of two strings (hashed first so the length of
+// the secret does not leak either).
+async function secretEquals(provided, expected) {
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(provided))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(expected)))
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+function newToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return 'aicx_' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Request helpers
+// ---------------------------------------------------------------------------
+async function readBody(request, max) {
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > max) throw new HttpError(413, 'too_large', `本文が大きすぎます (上限 ${max} バイト)`);
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > max) throw new HttpError(413, 'too_large', `本文が大きすぎます (上限 ${max} バイト)`);
+  return buf;
+}
+
+async function readJson(request, max) {
+  const buf = await readBody(request, max);
+  try {
+    return { buf, value: JSON.parse(new TextDecoder().decode(buf)) };
+  } catch {
+    throw new HttpError(400, 'bad_json', 'JSON を解析できません');
+  }
+}
+
+const str = (v, max) => (v == null ? null : String(v).slice(0, max));
+const int = (v) => (Number.isFinite(Number(v)) ? Math.floor(Number(v)) : null);
+
+function checkId(id, what) {
+  if (!ID_RE.test(id || '')) throw new HttpError(400, 'bad_id', `${what}の ID が不正です`);
+  return id;
+}
+
+const convPrefix = (userId, convId) => `u/${userId}/c/${convId}/`;
+
+// Deletes every R2 object under `prefix` (1000 keys per call).
+async function deletePrefix(bucket, prefix) {
+  let cursor;
+  let n = 0;
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    const keys = page.objects.map((o) => o.key);
+    if (keys.length) {
+      await bucket.delete(keys);
+      n += keys.length;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+async function authenticate(request, env, ctx) {
+  const m = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') || '');
+  if (!m) throw new HttpError(401, 'unauthorized', 'アクセストークンがありません');
+  const hash = await sha256Hex(m[1]);
+  const user = await env.DB.prepare('SELECT id, name, created_at, last_seen_at FROM users WHERE token_hash = ?1')
+    .bind(hash).first();
+  if (!user) throw new HttpError(401, 'unauthorized', 'アクセストークンが無効です');
+  const now = Date.now();
+  if (!user.last_seen_at || now - user.last_seen_at > SEEN_EVERY_MS) {
+    ctx.waitUntil(env.DB.prepare('UPDATE users SET last_seen_at = ?1 WHERE id = ?2').bind(now, user.id).run()
+      .catch((e) => log('error', { message: 'last_seen update failed', error: String(e) })));
+  }
+  return user;
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+async function register(request, env) {
+  if (!env.INVITE_CODE) throw new HttpError(503, 'not_configured', '招待コードが設定されていません (wrangler secret put INVITE_CODE)');
+  const { value } = await readJson(request, 16 * 1024);
+  const invite = value && typeof value.invite === 'string' ? value.invite : '';
+  const name = str(value && value.name, 60) || '';
+  if (!(await secretEquals(invite, env.INVITE_CODE))) {
+    log('info', { message: 'register rejected' });
+    throw new HttpError(403, 'bad_invite', '招待コードが違います');
+  }
+  if (!name.trim()) throw new HttpError(400, 'bad_name', '名前を入力してください');
+  const id = crypto.randomUUID();
+  const token = newToken();
+  await env.DB.prepare('INSERT INTO users (id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)')
+    .bind(id, name.trim(), await sha256Hex(token), Date.now()).run();
+  log('info', { message: 'user registered', user: id });
+  return json({ token, user: { id, name: name.trim() } }, 201);
+}
+
+const metaOf = (row) => ({
+  id: row.id,
+  host: row.host,
+  title: row.title || '',
+  mode: row.mode || undefined,
+  pageUrl: row.page_url || undefined,
+  pageTitle: row.page_title || undefined,
+  msgCount: row.msg_count || 0,
+  bytes: row.bytes || 0,
+  createdAt: row.created_at || row.updated_at,
+  updatedAt: row.updated_at
+});
+
+async function listConversations(url, env, user) {
+  const host = url.searchParams.get('host');
+  const before = int(url.searchParams.get('before'));
+  const limit = Math.max(1, Math.min(LIST_LIMIT_MAX, int(url.searchParams.get('limit')) || LIST_LIMIT_DEFAULT));
+  const where = ['user_id = ?1'];
+  const args = [user.id];
+  if (host) { args.push(host); where.push(`host = ?${args.length}`); }
+  if (before) { args.push(before); where.push(`updated_at < ?${args.length}`); }
+  args.push(limit + 1);
+  const { results } = await env.DB.prepare(
+    `SELECT id, host, title, mode, page_url, page_title, msg_count, bytes, created_at, updated_at
+       FROM conversations WHERE ${where.join(' AND ')}
+      ORDER BY updated_at DESC LIMIT ?${args.length}`
+  ).bind(...args).all();
+  const more = results.length > limit;
+  const items = results.slice(0, limit).map(metaOf);
+  return json({ items, next: more ? items[items.length - 1].updatedAt : null });
+}
+
+async function getConversation(env, user, convId) {
+  const obj = await env.BUCKET.get(convPrefix(user.id, convId) + 'conv.json');
+  if (!obj) throw new HttpError(404, 'not_found', '会話が見つかりません');
+  return new Response(obj.body, {
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+  });
+}
+
+// Stores a conversation unless the stored one is newer (last writer by
+// `updatedAt` wins, so a tab holding a stale copy can't roll it back).
+async function putConversation(request, env, user, convId) {
+  const { buf, value: c } = await readJson(request, MAX_CONVERSATION_BYTES);
+  if (!c || typeof c !== 'object' || c.id !== convId) throw new HttpError(400, 'bad_body', '会話の ID が URL と一致しません');
+  const host = str(c.host, 255);
+  const updatedAt = int(c.updatedAt);
+  if (!host || !updatedAt) throw new HttpError(400, 'bad_body', 'host と updatedAt は必須です');
+  const cur = await env.DB.prepare('SELECT updated_at FROM conversations WHERE user_id = ?1 AND id = ?2')
+    .bind(user.id, convId).first();
+  if (cur && cur.updated_at > updatedAt) {
+    return json({ error: 'conflict', message: 'サーバーにより新しい会話があります', updatedAt: cur.updated_at }, 409);
+  }
+  await env.BUCKET.put(convPrefix(user.id, convId) + 'conv.json', buf, {
+    httpMetadata: { contentType: 'application/json' }
+  });
+  const msgs = Array.isArray(c.messages) ? c.messages : [];
+  await env.DB.prepare(
+    `INSERT INTO conversations (user_id, id, host, title, mode, page_url, page_title, msg_count, bytes, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+     ON CONFLICT (user_id, id) DO UPDATE SET
+       host = excluded.host, title = excluded.title, mode = excluded.mode,
+       page_url = excluded.page_url, page_title = excluded.page_title,
+       msg_count = excluded.msg_count, bytes = excluded.bytes,
+       created_at = COALESCE(conversations.created_at, excluded.created_at),
+       updated_at = excluded.updated_at
+     WHERE excluded.updated_at >= conversations.updated_at`
+  ).bind(
+    user.id, convId, host, str(c.title, 300), str(c.mode, 40), str(c.pageUrl, 2000), str(c.pageTitle, 300),
+    msgs.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m._synthetic && !m._tool).length,
+    buf.byteLength, int(c.createdAt), updatedAt
+  ).run();
+  return json({ ok: true, updatedAt });
+}
+
+async function deleteConversation(env, user, convId) {
+  await deletePrefix(env.BUCKET, convPrefix(user.id, convId));
+  await env.DB.prepare('DELETE FROM conversations WHERE user_id = ?1 AND id = ?2').bind(user.id, convId).run();
+  return json({ ok: true });
+}
+
+// Bulk delete: conversations last updated before `updatedBefore` (the
+// retention sweep), optionally of one `host` only, except the ids in
+// `keep`. One batch per call; `more` says whether to call again.
+async function sweep(request, env, user) {
+  const { value } = await readJson(request, 64 * 1024);
+  const before = int(value && value.updatedBefore);
+  if (!before) throw new HttpError(400, 'bad_body', 'updatedBefore は必須です');
+  const host = value.host ? str(value.host, 255) : null;
+  const keep = new Set(Array.isArray(value.keep) ? value.keep.map(String) : []);
+  const args = [user.id, before];
+  let sql = 'SELECT id FROM conversations WHERE user_id = ?1 AND updated_at < ?2';
+  if (host) { args.push(host); sql += ` AND host = ?${args.length}`; }
+  args.push(SWEEP_BATCH + keep.size + 1);
+  sql += ` ORDER BY updated_at LIMIT ?${args.length}`;
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  const ids = results.map((r) => r.id).filter((id) => !keep.has(id)).slice(0, SWEEP_BATCH);
+  for (const id of ids) await deleteConversation(env, user, id);
+  return json({ deleted: ids, more: results.length > SWEEP_BATCH + keep.size });
+}
+
+// What the user has stored: totals and per-host counts.
+async function stats(env, user) {
+  const { results } = await env.DB.prepare(
+    'SELECT host, COUNT(*) AS count, SUM(bytes) AS bytes, MAX(updated_at) AS updated_at FROM conversations WHERE user_id = ?1 GROUP BY host ORDER BY updated_at DESC'
+  ).bind(user.id).all();
+  const hosts = results.map((r) => ({ host: r.host, count: r.count, bytes: r.bytes || 0, updatedAt: r.updated_at }));
+  return json({
+    conversations: hosts.reduce((n, h) => n + h.count, 0),
+    bytes: hosts.reduce((n, h) => n + h.bytes, 0),
+    hosts
+  });
+}
+
+async function putAttachment(request, env, user, convId, attId) {
+  const buf = await readBody(request, MAX_ATTACHMENT_BYTES);
+  await env.BUCKET.put(convPrefix(user.id, convId) + 'a/' + attId, buf, {
+    httpMetadata: { contentType: request.headers.get('content-type') || 'application/json' }
+  });
+  return json({ ok: true, bytes: buf.byteLength });
+}
+
+async function getAttachment(env, user, convId, attId) {
+  const obj = await env.BUCKET.get(convPrefix(user.id, convId) + 'a/' + attId);
+  if (!obj) throw new HttpError(404, 'not_found', '添付ファイルが見つかりません');
+  return new Response(obj.body, {
+    headers: { 'content-type': obj.httpMetadata && obj.httpMetadata.contentType || 'application/json', 'cache-control': 'no-store' }
+  });
+}
+
+// Deletes the user and everything they stored.
+async function deleteMe(env, user) {
+  const removed = await deletePrefix(env.BUCKET, `u/${user.id}/`);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM conversations WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id)
+  ]);
+  log('info', { message: 'user deleted', user: user.id, objects: removed });
+  return json({ ok: true });
+}
+
+async function route(request, env, ctx) {
+  const url = new URL(request.url);
+  const parts = url.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  const method = request.method;
+  if (parts[0] !== 'v1') throw new HttpError(404, 'not_found', 'Not found');
+  const [, res, id, sub, subId] = parts;
+
+  if (res === 'health' && method === 'GET') return json({ ok: true, version: VERSION });
+  if (res === 'register' && method === 'POST') return register(request, env);
+
+  const user = await authenticate(request, env, ctx);
+  if (res === 'me') {
+    if (method === 'GET' && !id) return json({ user: { id: user.id, name: user.name, createdAt: user.created_at } });
+    if (method === 'DELETE' && !id) return deleteMe(env, user);
+  }
+  if (res === 'stats' && method === 'GET' && !id) return stats(env, user);
+  if (res === 'conversations') {
+    if (!id) {
+      if (method === 'GET') return listConversations(url, env, user);
+    } else if (id === 'sweep' && !sub) {
+      if (method === 'POST') return sweep(request, env, user);
+    } else {
+      checkId(id, '会話');
+      if (!sub) {
+        if (method === 'GET') return getConversation(env, user, id);
+        if (method === 'PUT') return putConversation(request, env, user, id);
+        if (method === 'DELETE') return deleteConversation(env, user, id);
+      } else if (sub === 'attachments' && subId) {
+        checkId(subId, '添付ファイル');
+        if (method === 'GET') return getAttachment(env, user, id, subId);
+        if (method === 'PUT') return putAttachment(request, env, user, id, subId);
+      }
+    }
+  }
+  throw new HttpError(404, 'not_found', 'Not found');
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      return await route(request, env, ctx);
+    } catch (e) {
+      if (e instanceof HttpError) return json(Object.assign({ error: e.code, message: e.message }, e.extra || {}), e.status);
+      log('error', { message: 'unhandled error', error: e instanceof Error ? e.message : String(e), path: new URL(request.url).pathname, method: request.method });
+      return json({ error: 'internal', message: 'サーバーでエラーが発生しました' }, 500);
+    }
+  }
+};

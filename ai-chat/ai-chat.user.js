@@ -2,9 +2,9 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.0.0
-// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history, templates, Google Drive backup, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
-// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート・Google Drive バックアップ対応。iOS Safari 最適化。
+// @version      3.1.0
+// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history (optionally kept in your own Cloudflare Worker and loaded on demand, shared across devices and per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
+// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴は自分の Cloudflare Worker (D1 + R2) に保存して必要なときだけ読み込め、ユーザーごとに分けてデバイス間で共有できる。iOS Safari 最適化。
 // @author       ym
 // @match        *://*/*
 // @run-at       document-idle
@@ -27,8 +27,7 @@
 // @connect      generativelanguage.googleapis.com
 // @connect      api.anthropic.com
 // @connect      api.github.com
-// @connect      www.googleapis.com
-// @connect      oauth2.googleapis.com
+// @connect      workers.dev
 // @connect      cdn.jsdelivr.net
 // @connect      *
 // @noframes
@@ -345,12 +344,10 @@
     // look like submitting, buying, sending, deleting...), 'all', or 'none'.
     autoConfirm: 'risky',
     theme: 'system', // light | dark | system
-    autoBackup: false,
-    driveClientId: '',
-    driveToken: '',
-    driveTokenExp: 0,
-    driveFileId: '',
-    lastBackupAt: 0,
+    // Cloud storage (the storage Worker, see Cloud): its origin and the user
+    // it answered for. The access token is in SecretKV, not here.
+    cloudUrl: '',
+    cloudUser: null,
     buttonPos: null, // { x, y } fraction of viewport
     chatHeightPct: 70, // chat sheet height as percentage of viewport
     globalTemplates: [], // array of { id, name, prompt } usable on any domain
@@ -374,9 +371,8 @@
     // (`@namespace` + `@name`, the identity Tampermonkey itself uses). Each
     // entry remembers which Gist and file a script lives in, so republishing
     // the same script updates that Gist in place and the install URL — which
-    // installed copies poll through @updateURL — never changes. Kept in
-    // settings so it rides along with the Drive backup; the GitHub token does
-    // not (it lives in SecretKV).
+    // installed copies poll through @updateURL — never changes. The GitHub
+    // token is not kept here (it lives in SecretKV).
     gistPublished: {},
     // Agents API (Claude Managed Agents). When on, new UserScript-mode chats
     // run as a Managed Agents session: Anthropic runs the agent loop and a
@@ -488,20 +484,27 @@
       }
       await KV.del('domains');
     },
-    // Up to v2.5 one `claudeEffort` applied to every Claude model; it now
-    // becomes the default effort of the Claude models already added. Also
-    // run on a Drive restore, whose backup may predate the change. Returns
-    // whether anything changed.
+    // Settings older versions kept. Up to v2.5 one `claudeEffort` applied to
+    // every Claude model; it becomes the default effort of the Claude models
+    // already added. Up to v3.0 the Google Drive backup kept its client id
+    // and token here; it is gone (history lives in the storage Worker).
+    // Returns whether anything changed.
     migrateSettings() {
       const s = this.settings;
-      if (!('claudeEffort' in s)) return false;
-      if (s.claudeEffort) {
-        for (const m of s.addedModels || []) {
-          if (m && /^claude-/i.test(m.id) && m.effort === undefined) m.effort = s.claudeEffort;
+      let changed = false;
+      if ('claudeEffort' in s) {
+        if (s.claudeEffort) {
+          for (const m of s.addedModels || []) {
+            if (m && /^claude-/i.test(m.id) && m.effort === undefined) m.effort = s.claudeEffort;
+          }
         }
+        delete s.claudeEffort;
+        changed = true;
       }
-      delete s.claudeEffort;
-      return true;
+      for (const k of ['autoBackup', 'driveClientId', 'driveToken', 'driveTokenExp', 'driveFileId', 'lastBackupAt']) {
+        if (k in s) { delete s[k]; changed = true; }
+      }
+      return changed;
     },
     async saveSettings() { await KV.set('settings', this.settings); },
 
@@ -510,6 +513,9 @@
     //     catalog entry: their transcript lives in the session on Anthropic's
     //     side and is fetched when opened, so local storage does not grow
     //     with usage.
+    //   - Conversations the storage Worker holds as they are (Cloud.isClean:
+    //     uploaded and unchanged since, or a stub known from its list) are
+    //     left out entirely; they are fetched when opened.
     //   - Attachments keep their metadata only; the body goes to its own
     //     `att:<id>` key, read back by hydrateAttachments when needed.
     // Returns the record, the in-memory attachments that carry a body
@@ -517,29 +523,44 @@
     recordOf(d) {
       const bodies = [];
       const ids = new Set();
-      const conversations = (d.conversations || []).map((c) => {
-        if (!c) return c;
-        if (AgentsMode.isRemote(c)) return this.catalogOf(c);
-        if (!(c.messages || []).some((m) => m && m.attachments && m.attachments.length)) return c;
-        return Object.assign({}, c, {
-          messages: c.messages.map((m) => {
-            if (!m || !m.attachments || !m.attachments.length) return m;
-            return Object.assign({}, m, {
-              attachments: m.attachments.map((a) => {
-                if (!a) return a;
-                if (!a.id) a.id = uid();
-                // base64 carries 3 bytes per 4 characters.
-                if (a.dataUrl && !a.size) a.size = Math.round((a.dataUrl.length - a.dataUrl.indexOf(',') - 1) * 0.75);
-                ids.add(a.id);
-                if (a.dataUrl) bodies.push(a);
-                const { dataUrl, _missing, ...ref } = a;
-                return ref;
-              })
-            });
-          })
-        });
-      });
+      const conversations = [];
+      for (const c of d.conversations || []) {
+        if (!c) { conversations.push(c); continue; }
+        if (AgentsMode.isRemote(c)) { conversations.push(this.catalogOf(c)); continue; }
+        if (c._remoteOnly || Cloud.isClean(c)) continue;
+        const r = this.convRecord(c);
+        for (const a of r.bodies) bodies.push(a);
+        for (const id of r.ids) ids.add(id);
+        conversations.push(r.record);
+      }
       return { record: Object.assign({}, d, { conversations }), bodies, ids };
+    },
+    // One conversation as stored: attachments reduced to their metadata.
+    // `bodies` are the attachments whose body is in memory and needs a
+    // `att:<id>` key (not those the Worker already has), `ids` every
+    // attachment referenced.
+    convRecord(c) {
+      const bodies = [];
+      const ids = new Set();
+      if (!(c.messages || []).some((m) => m && m.attachments && m.attachments.length)) return { record: c, bodies, ids };
+      const record = Object.assign({}, c, {
+        messages: c.messages.map((m) => {
+          if (!m || !m.attachments || !m.attachments.length) return m;
+          return Object.assign({}, m, {
+            attachments: m.attachments.map((a) => {
+              if (!a) return a;
+              if (!a.id) a.id = uid();
+              // base64 carries 3 bytes per 4 characters.
+              if (a.dataUrl && !a.size) a.size = Math.round((a.dataUrl.length - a.dataUrl.indexOf(',') - 1) * 0.75);
+              ids.add(a.id);
+              if (a.dataUrl && !a.cloud) bodies.push(a);
+              const { dataUrl, _missing, ...ref } = a;
+              return ref;
+            })
+          });
+        })
+      });
+      return { record, bodies, ids };
     },
     _writeAtt(a) {
       return KV.set(ATT_KEY_PREFIX + a.id, { name: a.name || '', mimeType: a.mimeType || '', dataUrl: a.dataUrl, savedAt: now() });
@@ -589,8 +610,9 @@
       delete this.domains[host];
       await this.ensureDomain(host);
     },
-    // Loads every stored domain: the settings panel, the Drive backup and the
-    // retention sweep work across all of them. Hosts already loaded are kept
+    // Loads every stored domain: the settings panel, the upload of local
+    // history to the storage Worker and the retention sweep work across all
+    // of them. Hosts already loaded are kept
     // as they are — a conversation being generated into must stay the same
     // object.
     async loadAllDomains() {
@@ -605,9 +627,14 @@
     // is never written, so a stray in-memory domain can't overwrite stored
     // history. Saves run one after another so two quick ones can't
     // interleave their writes.
-    saveDomains() {
+    //
+    // With cloud storage on, a save is also what sets off uploading the
+    // conversations that changed (Cloud.schedule); `quiet` is the save the
+    // upload itself makes afterwards.
+    saveDomains({ quiet = false } = {}) {
       const run = this._saving.then(() => this._saveDomainsNow());
       this._saving = run.catch(() => {});
+      if (!quiet) run.then(() => Cloud.schedule(), () => {});
       return run;
     },
     async _saveDomainsNow() {
@@ -620,8 +647,10 @@
         const prevIds = this._storedAtts.get(host) || new Set();
         let json = '';
         let ids = new Set();
-        if (d && !this.isDomainEmpty(d)) {
-          const r = this.recordOf(d);
+        // Judged on the record, not the domain: one whose conversations are
+        // all in the Worker stores nothing.
+        const r = d ? this.recordOf(d) : null;
+        if (r && !this.isDomainEmpty(r.record)) {
           json = JSON.stringify(r.record);
           ids = r.ids;
           if (json === this._stored.get(host)) continue;
@@ -653,56 +682,20 @@
       if (p) return p;
       p = Promise.all(need.map(async (a) => {
         const body = await KV.get(ATT_KEY_PREFIX + a.id, null);
-        if (body && body.dataUrl) a.dataUrl = body.dataUrl;
-        else a._missing = true;
+        if (body && body.dataUrl) { a.dataUrl = body.dataUrl; return; }
+        // Uploaded with its conversation: the Worker has it.
+        if (a.cloud && Cloud.enabled()) {
+          try {
+            const b = await Cloud.attachment(conv.id, a.id);
+            if (b && b.dataUrl) { a.dataUrl = b.dataUrl; return; }
+          } catch (e) {
+            console.warn('[aicx] could not fetch an attachment from the Worker:', e);
+          }
+        }
+        a._missing = true;
       })).finally(() => this._attLoads.delete(conv.id));
       this._attLoads.set(conv.id, p);
       return p;
-    },
-
-    // Every domain in the shape the Drive backup has always used: one object
-    // with attachment bodies inline, so a backup restores into any version.
-    async exportDomains() {
-      await this.loadAllDomains();
-      const out = {};
-      for (const [host, d] of Object.entries(this.domains)) {
-        if (!d || this.isDomainEmpty(d)) continue;
-        const { record, bodies } = this.recordOf(d);
-        const inMemory = new Map(bodies.map((a) => [a.id, a.dataUrl]));
-        // recordOf copied every message that has attachments, so rewriting
-        // them here leaves the live conversations untouched.
-        for (const c of record.conversations) {
-          for (const m of (c && c.messages) || []) {
-            if (!m || !m.attachments || !m.attachments.length) continue;
-            m.attachments = await Promise.all(m.attachments.map(async (ref) => {
-              if (!ref) return ref;
-              const dataUrl = inMemory.get(ref.id) || ((await KV.get(ATT_KEY_PREFIX + ref.id, null)) || {}).dataUrl;
-              return dataUrl ? Object.assign({}, ref, { dataUrl }) : ref;
-            }));
-          }
-        }
-        out[host] = record;
-      }
-      return out;
-    },
-    // Replaces every domain with `domains` (a Drive restore, in the shape
-    // exportDomains writes) and saves; inline bodies are split out as on any
-    // save.
-    async replaceDomains(domains) {
-      await this.loadAllDomains();
-      const next = (domains && typeof domains === 'object') ? domains : {};
-      for (const host of Object.keys(this.domains)) if (!(host in next)) delete this.domains[host];
-      for (const [host, d] of Object.entries(next)) {
-        if (!d || typeof d !== 'object') continue;
-        if (!Array.isArray(d.conversations)) d.conversations = [];
-        if (!Array.isArray(d.templates)) d.templates = [];
-        this.domains[host] = d;
-        if (!this._stored.has(host)) {
-          this._stored.set(host, '');
-          this._storedAtts.set(host, new Set());
-        }
-      }
-      await this.saveDomains();
     },
 
     // Deletes attachment bodies no stored or loaded conversation references
@@ -770,8 +763,14 @@
     },
     removeConversation(host, id) {
       const d = this.getDomain(host);
-      AgentsMode.forget(d.conversations.filter((c) => c.id === id));
+      this.forget(d.conversations.filter((c) => c.id === id));
       d.conversations = d.conversations.filter((c) => c.id !== id);
+    },
+    // What else goes with conversations being removed: their Agents sessions
+    // and their copies in the storage Worker.
+    forget(convs) {
+      AgentsMode.forget(convs);
+      Cloud.forget(convs).catch((e) => console.warn('[aicx] could not queue cloud deletions:', e));
     },
     // True when a domain carries no conversations, no templates, no system-
     // prompt override, and no page-extract-mode override. Used by bulk
@@ -823,10 +822,20 @@
           dropped.push(c);
           return false;
         });
-        AgentsMode.forget(dropped);
+        this.forget(dropped);
         removed += before - d.conversations.length;
       }
       if (removed) this.pruneEmptyDomains();
+      // The Worker's own copies, including conversations this device has
+      // never seen.
+      if (Cloud.enabled()) {
+        try {
+          const gone = await Cloud.sweep(cutoff, { keep });
+          removed += gone.length;
+        } catch (e) {
+          console.warn('[aicx] cloud retention sweep failed:', e);
+        }
+      }
       return removed;
     },
 
@@ -2280,117 +2289,381 @@
   };
 
   // =========================================================================
-  // 5. Google Drive (OAuth2 Implicit flow + Drive v3)
+  // 5. Cloud storage (Cloudflare Worker: D1 + R2)
   // =========================================================================
-  const DRIVE_FILE_NAME = 'ai-chat-overlay-backup.json';
-  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  //
+  // The userscript manager hands a script's whole storage to every page it
+  // runs on, so history kept there makes every page load, on every site,
+  // slower as it grows. With the storage Worker (worker/ in this repository)
+  // set up in Settings → クラウド保存, a conversation's transcript lives
+  // there instead and is read only when the conversation is opened:
+  //
+  //   - A conversation that changed is uploaded shortly after it is saved
+  //     (schedule / flush). Once the Worker has it, the domain record in GM
+  //     storage leaves it out (Store.recordOf); until then — offline, an
+  //     error — it stays there, so nothing is lost on the way.
+  //   - Lists come from the Worker when the menu or the history opens
+  //     (refresh). A conversation known only from the list is a "stub"
+  //     (cloud.stub) until it is opened (load).
+  //   - Attachment bodies are uploaded apart and fetched when shown.
+  //   - Each user, registered with the Worker's invite code, sees only their
+  //     own conversations; the same token on another device shares them.
+  //   - The Worker keeps the newest copy (by updatedAt): a tab holding an
+  //     older one gets 409 and drops its copy back to a stub.
+  // Agents API conversations already live in their sessions and stay as
+  // they are.
+  const Cloud = {
+    TOKEN_KEY: 'cloudToken',
+    DELETES_KEY: 'cloudDeletes',
+    UPLOAD_DELAY_MS: 1500,
+    RETRY_MS: 30_000,
+    STALE_MS: 30_000,
+    LIST_LIMIT: 200,
+    _token: undefined,
+    _items: new Map(),  // host -> conversation metas from the Worker
+    _at: new Map(),     // host -> when the list was fetched
+    _lists: new Map(),  // host -> in-flight refresh
+    _loads: new Map(),  // conversation id -> in-flight load
+    _timer: null,
+    _flushing: null,
+    _again: false,
 
-  const Drive = {
-    isTokenValid() {
-      const s = Store.settings;
-      return !!s.driveToken && s.driveTokenExp > now() + 30_000;
+    url() { return String(Store.settings.cloudUrl || '').trim().replace(/\/+$/, ''); },
+    // Signed in: a Worker URL, the user it answered for, and somewhere safe
+    // for the token (SecretKV) and a way to reach the Worker (GM XHR).
+    enabled() { return !!(this.url() && Store.settings.cloudUser && SecretKV.available() && _gmXhr); },
+    async token() {
+      if (this._token === undefined) this._token = (await SecretKV.get(this.TOKEN_KEY, '')) || '';
+      return this._token;
     },
-    startOAuth(clientId) {
-      if (!clientId) throw new Error('Google OAuth Client ID が未設定です。');
-      // Use current page URL (without hash) as redirect — must be registered as allowed origin/redirect in the OAuth client.
-      const redirectUri = location.origin + location.pathname;
-      const state = uid();
-      sessionStorage.setItem('aicx:oauthState', state);
-      const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-      u.search = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: 'token',
-        scope: DRIVE_SCOPE,
-        include_granted_scopes: 'true',
-        state,
-        prompt: 'consent'
-      }).toString();
-      location.href = u.toString();
+
+    async call(method, path, body, { token, base } = {}) {
+      if (!_gmXhr) throw new Error('この環境では GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。');
+      const t = token !== undefined ? token : await this.token();
+      const headers = { accept: 'application/json' };
+      if (t) headers.authorization = `Bearer ${t}`;
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const r = await gmRequest({
+        method, url: (base || this.url()) + path, headers,
+        body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body))
+      });
+      let data = null;
+      try { data = r.responseText ? JSON.parse(r.responseText) : null; } catch { data = null; }
+      if (r.status >= 200 && r.status < 300) return data;
+      const e = new Error((data && data.message) || `クラウド保存の通信に失敗しました (HTTP ${r.status})`);
+      e.status = r.status;
+      e.data = data;
+      throw e;
     },
-    consumeOAuthHash() {
-      if (!location.hash || location.hash.indexOf('access_token=') < 0) return false;
-      const p = new URLSearchParams(location.hash.slice(1));
-      const token = p.get('access_token');
-      const expIn = Number(p.get('expires_in') || 3600);
-      const state = p.get('state');
-      if (!token) return false;
-      if (state && sessionStorage.getItem('aicx:oauthState') !== state) {
-        console.warn('[aicx] OAuth state mismatch; ignoring token.');
-        return false;
-      }
-      Store.settings.driveToken = token;
-      Store.settings.driveTokenExp = now() + expIn * 1000;
-      Store.saveSettings();
-      sessionStorage.removeItem('aicx:oauthState');
-      // Clean URL
-      try { history.replaceState(null, '', location.pathname + location.search); } catch {}
-      return true;
+
+    // ---- account -----------------------------------------------------------
+    normalizeUrl(raw) {
+      let u;
+      try { u = new URL(String(raw || '').trim()); } catch { throw new Error('Worker の URL を正しく入力してください (例: https://aicx-storage.xxxx.workers.dev)'); }
+      if (u.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(u.hostname)) throw new Error('Worker の URL は https で始まる必要があります。');
+      return u.origin;
     },
+    async register(rawUrl, invite, name) {
+      const base = this.normalizeUrl(rawUrl);
+      const r = await this.call('POST', '/v1/register', { invite, name }, { token: '', base });
+      await this.saveLogin(base, r.token, r.user);
+      return r.user;
+    },
+    async signIn(rawUrl, token) {
+      const base = this.normalizeUrl(rawUrl);
+      const t = String(token || '').trim();
+      if (!t) throw new Error('アクセストークンを入力してください。');
+      const r = await this.call('GET', '/v1/me', undefined, { token: t, base });
+      await this.saveLogin(base, t, r.user);
+      return r.user;
+    },
+    async saveLogin(base, token, user) {
+      await SecretKV.set(this.TOKEN_KEY, token);
+      this._token = token;
+      Store.settings.cloudUrl = base;
+      Store.settings.cloudUser = { id: user.id, name: user.name };
+      await Store.saveSettings();
+      this._items.clear();
+      this._at.clear();
+    },
+    // Forgets the account on this device. What the Worker holds stays there
+    // (the same token signs in again); the conversations only it had are
+    // dropped from this page, and the ones not uploaded yet stay local.
     async signOut() {
-      Store.settings.driveToken = '';
-      Store.settings.driveTokenExp = 0;
-      await Store.saveSettings();
-    },
-    async _fetch(url, opts = {}) {
-      if (!this.isTokenValid()) throw new Error('Google Drive トークンが無効/期限切れです。再接続してください。');
-      const headers = Object.assign({}, opts.headers || {}, { Authorization: `Bearer ${Store.settings.driveToken}` });
-      const res = await fetch(url, Object.assign({}, opts, { headers }));
-      if (!res.ok) throw new Error(`Drive API ${res.status}: ${await res.text()}`);
-      return res;
-    },
-    async findOrCreateFile() {
-      if (Store.settings.driveFileId) return Store.settings.driveFileId;
-      // search appDataFolder
-      const q = encodeURIComponent(`name = '${DRIVE_FILE_NAME}' and trashed = false`);
-      const list = await this._fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&spaces=appDataFolder&fields=files(id,name)`);
-      const data = await list.json();
-      if (data.files && data.files.length) {
-        Store.settings.driveFileId = data.files[0].id;
-        await Store.saveSettings();
-        return data.files[0].id;
+      for (const d of Object.values(Store.domains)) {
+        if (d && Array.isArray(d.conversations)) d.conversations = d.conversations.filter((c) => !(c && c.cloud && this.isClean(c)));
       }
-      const meta = { name: DRIVE_FILE_NAME, parents: ['appDataFolder'] };
-      const created = await this._fetch('https://www.googleapis.com/drive/v3/files', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(meta)
-      });
-      const cdata = await created.json();
-      Store.settings.driveFileId = cdata.id;
+      await Store.saveDomains();
+      await SecretKV.del(this.TOKEN_KEY);
+      this._token = '';
+      Store.settings.cloudUser = null;
       await Store.saveSettings();
-      return cdata.id;
+      this._items.clear();
+      this._at.clear();
     },
-    async upload() {
-      const id = await this.findOrCreateFile();
-      const payload = {
-        version: 1,
-        exportedAt: now(),
-        settings: { ...Store.settings, driveToken: '', driveTokenExp: 0, driveFileId: '' },
-        domains: await Store.exportDomains()
+
+    // ---- conversation state ------------------------------------------------
+    // What the Worker stores for a conversation: the record form (no
+    // attachment bodies), plus the host it belongs to.
+    bodyOf(host, c) {
+      const { cloud, ...rest } = Store.convRecord(c).record;
+      return Object.assign(rest, { host });
+    },
+    // Change detection: a hash plus the length of what would be uploaded.
+    sigOf(c) {
+      const text = JSON.stringify(this.bodyOf('', c));
+      return `${GistPublish.hash(text)}:${text.length}`;
+    },
+    isStub(c) { return !!(c && c.cloud && c.cloud.stub); },
+    needsLoad(c) { return this.isStub(c); },
+    // The Worker holds this conversation as it is now: a stub, or one
+    // unchanged since its last upload (or load).
+    isClean(c) { return !!(c && c.cloud && (c.cloud.stub || c.cloud.sig === this.sigOf(c))); },
+    stubOf(meta) {
+      return {
+        id: meta.id, title: meta.title || '', createdAt: meta.createdAt || meta.updatedAt, updatedAt: meta.updatedAt,
+        mode: meta.mode || undefined, pageUrl: meta.pageUrl, pageTitle: meta.pageTitle,
+        msgCount: meta.msgCount || 0, messages: [], cloud: { stub: true }
       };
-      await this._fetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      Store.settings.lastBackupAt = now();
-      await Store.saveSettings();
     },
-    async download() {
-      const id = await this.findOrCreateFile();
-      const res = await this._fetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`);
-      const text = await res.text();
-      if (!text || !text.trim()) throw new Error('バックアップファイルが空です。');
-      const data = JSON.parse(text);
-      if (!data || !data.settings) throw new Error('バックアップが不正な形式です。');
-      // Merge settings (keep our token/file id)
-      const { driveToken, driveTokenExp, driveFileId } = Store.settings;
-      Store.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings, { driveToken, driveTokenExp, driveFileId });
-      if (!Array.isArray(Store.settings.addedModels)) Store.settings.addedModels = [];
-      Store.migrateSettings();
-      await Store.saveSettings();
-      await Store.replaceDomains(data.domains || {});
+
+    // ---- lists -------------------------------------------------------------
+    items(host) { return this._items.get(host) || []; },
+    isStale(host) { return Date.now() - (this._at.get(host) || 0) > this.STALE_MS; },
+    // Fetches the host's conversation list. Resolves to true when it was
+    // (re)loaded; failures only log, the local list still shows.
+    refresh(host, { force = false } = {}) {
+      if (!this.enabled()) return Promise.resolve(false);
+      if (!force && !this.isStale(host)) return Promise.resolve(false);
+      if (this._lists.has(host)) return this._lists.get(host);
+      const p = (async () => {
+        try {
+          const r = await this.call('GET', `/v1/conversations?host=${encodeURIComponent(host)}&limit=${this.LIST_LIMIT}`);
+          this._items.set(host, (r && r.items) || []);
+          this._at.set(host, Date.now());
+          return true;
+        } catch (e) {
+          console.warn('[aicx] could not list cloud conversations:', e);
+          return false;
+        } finally {
+          this._lists.delete(host);
+        }
+      })();
+      this._lists.set(host, p);
+      return p;
+    },
+    // Conversations of the host the Worker listed that this page does not
+    // hold, as stubs (for display; adopt() makes one part of the domain).
+    extras(host, have) {
+      return this.items(host).filter((m) => !have.has(m.id)).map((m) => Object.assign(this.stubOf(m), { _cloudOnly: true }));
+    },
+    adopt(host, id) {
+      const d = Store.getDomain(host);
+      const own = d.conversations.find((c) => c && c.id === id);
+      if (own) return own;
+      const meta = this.items(host).find((m) => m.id === id);
+      if (!meta) return null;
+      const stub = this.stubOf(meta);
+      d.conversations.push(stub);
+      d.conversations.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+      return stub;
+    },
+    drop(host, id) {
+      const list = this._items.get(host);
+      if (list) this._items.set(host, list.filter((m) => m.id !== id));
+    },
+
+    // Fills a stub in with its transcript (the same object, so whoever holds
+    // it sees the content).
+    load(conv) {
+      if (!this.isStub(conv)) return Promise.resolve(conv);
+      let p = this._loads.get(conv.id);
+      if (p) return p;
+      p = (async () => {
+        let data;
+        try {
+          data = await this.call('GET', `/v1/conversations/${encodeURIComponent(conv.id)}`);
+        } catch (e) {
+          if (e.status === 404) throw new Error('この会話はクラウド上に見つかりませんでした (別のデバイスで削除された可能性があります)。');
+          throw e;
+        }
+        if (!this.isStub(conv)) return conv;
+        const { host, cloud, ...rest } = data || {};
+        for (const k of Object.keys(conv)) if (k !== 'id') delete conv[k];
+        Object.assign(conv, rest, { id: conv.id });
+        if (!Array.isArray(conv.messages)) conv.messages = [];
+        conv.cloud = { stub: false, sig: null };
+        conv.cloud.sig = this.sigOf(conv);
+        return conv;
+      })().finally(() => this._loads.delete(conv.id));
+      this._loads.set(conv.id, p);
+      return p;
+    },
+
+    // A conversation of `host` by id, transcript loaded: from this page,
+    // from storage, or from the Worker. Null when there is none.
+    async open(host, id) {
+      await Store.ensureDomain(host);
+      let conv = Store.getDomain(host).conversations.find((c) => c && c.id === id) || null;
+      if (!conv && this.enabled()) {
+        try {
+          const data = await this.call('GET', `/v1/conversations/${encodeURIComponent(id)}`);
+          if (data && data.id === id) {
+            conv = this.stubOf({ id, updatedAt: data.updatedAt });
+            Store.getDomain(host).conversations.unshift(conv);
+          }
+        } catch (e) {
+          if (e.status !== 404) throw e;
+        }
+      }
+      if (conv && this.isStub(conv)) await this.load(conv);
+      return conv;
+    },
+
+    attachment(convId, attId) {
+      return this.call('GET', `/v1/conversations/${encodeURIComponent(convId)}/attachments/${encodeURIComponent(attId)}`);
+    },
+
+    // ---- uploads -----------------------------------------------------------
+    schedule(ms = this.UPLOAD_DELAY_MS) {
+      if (!this.enabled()) return;
+      clearTimeout(this._timer);
+      this._timer = setTimeout(() => { this.flush().catch((e) => console.warn('[aicx] cloud sync failed:', e)); }, ms);
+    },
+    // Uploads every loaded conversation the Worker does not hold as it is
+    // now, after the deletions waiting to be sent. Resolves to the number
+    // uploaded; a network failure stops the pass and retries later.
+    flush() {
+      if (!this.enabled()) return Promise.resolve(0);
+      if (this._flushing) { this._again = true; return this._flushing; }
+      this._flushing = (async () => {
+        let n = 0;
+        // Uploaded, or given way to a newer copy: either way the record
+        // in storage changes.
+        let changed = 0;
+        try {
+          await this.sendDeletes();
+          for (const [host, d] of Object.entries(Store.domains)) {
+            for (const c of [...((d && d.conversations) || [])]) {
+              if (!c || !c.id || AgentsMode.isRemote(c) || c._remoteOnly || this.isClean(c)) continue;
+              const r = await this.upload(host, c);
+              if (r === 'ok') n++;
+              changed++;
+            }
+          }
+          if (changed) await Store.saveDomains({ quiet: true });
+        } catch (e) {
+          if (changed) await Store.saveDomains({ quiet: true }).catch(() => {});
+          console.warn('[aicx] cloud upload failed; retrying later:', e);
+          this.schedule(this.RETRY_MS);
+        } finally {
+          this._flushing = null;
+        }
+        if (this._again) { this._again = false; this.schedule(); }
+        return n;
+      })();
+      return this._flushing;
+    },
+    async upload(host, c) {
+      for (const m of c.messages || []) {
+        for (const a of (m && m.attachments) || []) {
+          if (!a || !a.id || a.cloud) continue;
+          let dataUrl = a.dataUrl;
+          if (!dataUrl) {
+            const b = await KV.get(ATT_KEY_PREFIX + a.id, null);
+            dataUrl = b && b.dataUrl;
+          }
+          if (!dataUrl) continue;
+          await this.call('PUT', `/v1/conversations/${encodeURIComponent(c.id)}/attachments/${encodeURIComponent(a.id)}`,
+            { name: a.name || '', mimeType: a.mimeType || '', dataUrl });
+          a.cloud = true;
+        }
+      }
+      if (!c.updatedAt) c.updatedAt = c.createdAt || now();
+      const body = this.bodyOf(host, c);
+      const sig = this.sigOf(c);
+      try {
+        await this.call('PUT', `/v1/conversations/${encodeURIComponent(c.id)}`, JSON.stringify(body));
+      } catch (e) {
+        if (e.status !== 409) throw e;
+        return this.conflict(host, c, (e.data && e.data.updatedAt) || 0);
+      }
+      c.cloud = { stub: false, sig };
+      return 'ok';
+    },
+    // The Worker holds a newer copy. One this page is working on (running,
+    // or open in the chat) is the one that should win: it goes up again as
+    // the newest. Any other is dropped here; the Worker's list (fetched
+    // again) shows the newer one, loaded when opened.
+    async conflict(host, c, serverUpdatedAt) {
+      if (Runs.has(c.id) || ChatPanel.conv === c) {
+        c.updatedAt = Math.max(now(), serverUpdatedAt + 1);
+        return this.upload(host, c);
+      }
+      const d = Store.domains[host];
+      if (d && Array.isArray(d.conversations)) d.conversations = d.conversations.filter((x) => x !== c);
+      this._at.delete(host);
+      return 'dropped';
+    },
+
+    // ---- deletions ---------------------------------------------------------
+    // Conversations being removed here (user delete, retention sweep, bulk
+    // wipe) go from the Worker as well. Queued in storage first, so a
+    // deletion made offline still happens on a later pass.
+    async forget(convs) {
+      if (!this.enabled()) return;
+      const ids = (convs || []).filter((c) => c && c.id && !AgentsMode.isRemote(c)).map((c) => c.id);
+      if (!ids.length) return;
+      for (const [host, list] of this._items) this._items.set(host, list.filter((m) => !ids.includes(m.id)));
+      const queued = (await KV.get(this.DELETES_KEY, [])) || [];
+      await KV.set(this.DELETES_KEY, [...new Set(queued.concat(ids))].slice(-2000));
+      this.schedule(0);
+    },
+    async sendDeletes() {
+      const queued = (await KV.get(this.DELETES_KEY, [])) || [];
+      if (!queued.length) return;
+      const done = new Set();
+      try {
+        for (const id of queued) {
+          await this.call('DELETE', `/v1/conversations/${encodeURIComponent(id)}`);
+          done.add(id);
+        }
+      } finally {
+        const left = ((await KV.get(this.DELETES_KEY, [])) || []).filter((id) => !done.has(id));
+        if (left.length) await KV.set(this.DELETES_KEY, left); else await KV.del(this.DELETES_KEY);
+      }
+    },
+    // Deletes the Worker's conversations last updated before `before`
+    // (optionally of one host), except `keep`. Resolves to the ids deleted.
+    async sweep(before, { host, keep } = {}) {
+      if (!this.enabled()) return [];
+      const out = [];
+      for (let i = 0; i < 100; i++) {
+        const r = await this.call('POST', '/v1/conversations/sweep', { updatedBefore: before, host: host || undefined, keep: keep ? [...keep] : [] });
+        out.push(...((r && r.deleted) || []));
+        if (!r || !r.more) break;
+      }
+      for (const [h, list] of this._items) this._items.set(h, list.filter((m) => !out.includes(m.id)));
+      return out;
+    },
+    // Every conversation (of `host`, when given).
+    wipe(host) { return this.sweep(now() + 365 * 86400_000, { host }); },
+
+    stats() { return this.call('GET', '/v1/stats'); },
+
+    // Uploads all history this device keeps in storage (the first sign-in on
+    // a device that already has some, or a retry after errors).
+    async migrate() {
+      await Store.loadAllDomains();
+      return this.flush();
+    },
+    // Conversations stored only on this device, not on the Worker yet.
+    pendingCount() {
+      let n = 0;
+      for (const d of Object.values(Store.domains)) {
+        for (const c of (d && d.conversations) || []) if (c && !AgentsMode.isRemote(c) && !c._remoteOnly && !this.isClean(c)) n++;
+      }
+      return n;
     }
   };
 
@@ -2402,8 +2675,8 @@
   // them through the page's fetch would expose it to the page's own request
   // hooks. The token is a fine-grained PAT with the account permission
   // "Gists: Read and write" (or a classic token with the `gist` scope) and is
-  // stored in SecretKV, never in Store.settings, so it is neither written to
-  // localStorage nor included in the Drive backup.
+  // stored in SecretKV, never in Store.settings, so it is never written to
+  // localStorage.
   const GITHUB_API = 'https://api.github.com';
   const GITHUB_TOKEN_KEY = 'secret:githubToken';
 
@@ -3025,7 +3298,7 @@
   //    precompiled path above.
   // ------------------------------------------------------------------------
   /* @TAILWIND_CSS_START */
-  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
+  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-200:is(.dark *){--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:text-zinc-900:is(.dark *){--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
   /* @TAILWIND_CSS_END */
 
   const BASE_CSS = `
@@ -3714,6 +3987,9 @@ textarea { resize: none; }
       const loading = Store.ensureDomain(getDomain()).catch((e) => console.warn('[aicx] history load failed:', e));
       await UI.ensureTailwindLoaded();
       await loading;
+      // Conversations of this host that did not reach the storage Worker
+      // yet (offline, an error) go up now.
+      Cloud.schedule();
       // A second click while the first was still loading opened it already.
       if (!this.menuEl) this.openMenu();
     },
@@ -3764,7 +4040,7 @@ textarea { resize: none; }
         if (!recent.length) return;
         recentWrap.appendChild(el('div', { class: 'px-4 pt-2 pb-1 text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400' }, '最近の会話'));
         recent.forEach((c) => {
-          const firstUser = (c.messages || []).find((m) => m.role === 'user' && !m._synthetic);
+          const firstUser = (c.messages || []).find((m) => m && m.role === 'user' && !m._synthetic);
           const label = c.title || (firstUser && (firstUser.content || '').slice(0, 40)) || '(新規会話)';
           recentWrap.appendChild(row(c.mode === UserScriptMode.ID ? 'code' : c.mode === AutoMode.ID ? 'cursor' : 'chat', label, () => ChatPanel.open({ conversationId: c.id })));
         });
@@ -3772,6 +4048,7 @@ textarea { resize: none; }
       paintRecent();
       menu.appendChild(recentWrap);
       RemoteHistory.refresh().then((ok) => { if (ok && this.menuEl === menu) paintRecent(); });
+      Cloud.refresh(host).then((ok) => { if (ok && this.menuEl === menu) paintRecent(); });
 
       // Footer
       menu.appendChild(el('div', { class: 'border-t border-zinc-100 dark:border-zinc-800 mt-1' }));
@@ -5366,14 +5643,12 @@ textarea { resize: none; }
       }
       reg[key] = entry;
       await Store.saveSettings();
-      ScheduleBackup.mark();
       return entry;
     },
 
     async unregister(key) {
       delete this.registry()[key];
       await Store.saveSettings();
-      ScheduleBackup.mark();
     },
 
     async remove(key) {
@@ -7257,8 +7532,8 @@ textarea { resize: none; }
   // again (AgentsMode.resume, when the conversation is opened). For that
   // page to tell "a run of this device was cut off" from "another tab or
   // device is driving it", a page driving a run keeps a lease in KV storage
-  // — one key per conversation, shared by the device's tabs and not part of
-  // the Drive backup — and removes it when the run ends. Whether the tab
+  // — one key per conversation, shared by the device's tabs — and removes it
+  // when the run ends. Whether the tab
   // holding a lease is still alive is asked over a BroadcastChannel: a live
   // tab answers at once, a reloaded or discarded one cannot.
   const AgentsLive = {
@@ -7465,14 +7740,17 @@ textarea { resize: none; }
       };
     },
 
-    // The domain's local conversations plus sessions from elsewhere that are
-    // not among them, most recently updated first.
+    // The domain's local conversations plus sessions from elsewhere and
+    // conversations in the storage Worker (Cloud) that are not among them,
+    // most recently updated first.
     merged(host) {
       const local = Store.getDomain(host).conversations || [];
       const ids = new Set(local.map((c) => c.id));
       const sids = new Set(local.map((c) => c.agent && c.agent.sessionId).filter(Boolean));
       const extra = this.items(host).filter((c) => !ids.has(c.id) && !sids.has(c.agent.sessionId));
-      return local.concat(extra).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+      for (const c of extra) ids.add(c.id);
+      return local.concat(extra, Cloud.extras(host, ids))
+        .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
     },
 
     find(host, id) { return this.items(host).find((c) => c.id === id) || null; },
@@ -7935,8 +8213,16 @@ textarea { resize: none; }
       await UI.ensureTailwindLoaded();
       try { LazyLibs.load(); } catch {}
       if (restored) await Store.reloadDomain(rec.host);
-      else await Store.ensureDomain(rec.host);
-      const conv = (Store.getDomain(rec.host).conversations || []).find((c) => c && c.id === rec.convId);
+      // From this device's storage, or — once it was uploaded — from the
+      // storage Worker.
+      let conv = null;
+      try {
+        conv = await Cloud.open(rec.host, rec.convId);
+      } catch (e) {
+        console.warn('[aicx] could not load the automation conversation:', e);
+        await this.offerPaused(rec);
+        return;
+      }
       if (!conv) { await this.dropRec(rec); this.paintBar(); return; }
       // A run of this conversation still registered here is either alive
       // (leave it) or the one that died when this page was put away.
@@ -9274,7 +9560,8 @@ textarea { resize: none; }
       let conv = null;
       if (opts.conversationId) {
         conv = domain.conversations.find((c) => c.id === opts.conversationId)
-          || RemoteHistory.adopt(host, opts.conversationId) || null;
+          || RemoteHistory.adopt(host, opts.conversationId)
+          || Cloud.adopt(host, opts.conversationId) || null;
       }
       // Defer creating a new conversation until the user actually sends something,
       // to avoid leaving empty conversations in history if they close the panel.
@@ -9914,7 +10201,8 @@ textarea { resize: none; }
 
       // A remote Agents conversation has only its catalog entry locally:
       // fetch the transcript from its session.
-      if (conv && AgentsMode.needsLoad(conv)) this.loadRemote(conv);
+      // So does a conversation the storage Worker holds (Cloud).
+      if (conv && this.needsLoad(conv)) this.loadRemote(conv);
 
       // The automation bar stands down while the sheet shows its run.
       AutoMode.paintBar();
@@ -9927,13 +10215,24 @@ textarea { resize: none; }
     // loads (or after it failed) render() shows a placeholder and send()
     // refuses, since the session may be waiting on a request. A session
     // still at work is then followed live (resumeIfActive).
+    // A conversation whose transcript is elsewhere and not here yet: an
+    // Agents session's, or the storage Worker's (Cloud).
+    needsLoad(conv) {
+      return AgentsMode.needsLoad(conv) || Cloud.needsLoad(conv);
+    },
+
     async loadRemote(conv) {
       this._loading = conv.id;
       this._loadError = null;
       if (this.conv === conv) { this.render(); this.paintBusy(); }
       let loaded = false;
       try {
-        await AgentsMode.loadTranscript(conv);
+        if (AgentsMode.isRemote(conv)) await AgentsMode.loadTranscript(conv);
+        else {
+          await Cloud.load(conv);
+          const hydrating = Store.hydrateAttachments(conv);
+          if (hydrating) hydrating.then(() => { if (this.conv === conv && this.els) this.render(); });
+        }
         loaded = true;
       } catch (e) {
         if (this._loading === conv.id) this._loadError = { id: conv.id, message: (e && e.message) || String(e) };
@@ -9942,7 +10241,7 @@ textarea { resize: none; }
       if (this.conv === conv && this.panel) {
         this.render();
         this.paintBusy();
-        if (loaded) this.resumeIfActive(conv);
+        if (loaded && AgentsMode.isRemote(conv)) this.resumeIfActive(conv);
       }
     },
 
@@ -9999,7 +10298,6 @@ textarea { resize: none; }
         }
         Store.upsertConversation(host, conv);
         await Store.saveDomains();
-        ScheduleBackup.mark();
       }
     },
 
@@ -10069,7 +10367,7 @@ textarea { resize: none; }
       const busy = Runs.has(this.conv && this.conv.id);
       this.els.btnSend.classList.toggle('hidden', busy);
       this.els.btnStop.classList.toggle('hidden', !busy);
-      this.els.btnSend.disabled = !!(this.conv && (this._loading === this.conv.id || AgentsMode.needsLoad(this.conv)));
+      this.els.btnSend.disabled = !!(this.conv && (this._loading === this.conv.id || this.needsLoad(this.conv)));
     },
 
     renderSelectionChip() {
@@ -10503,7 +10801,7 @@ textarea { resize: none; }
       }
       // A remote conversation can only be continued once its transcript is
       // here: the session may be waiting on a request the rebuild found.
-      if (this.conv && (this._loading === this.conv.id || AgentsMode.needsLoad(this.conv))) {
+      if (this.conv && (this._loading === this.conv.id || this.needsLoad(this.conv))) {
         UI.toast(this._loading === this.conv.id ? '会話を読み込み中です' : '会話を読み込めていません。「再読み込み」を押してください', 'info');
         return;
       }
@@ -10740,7 +11038,6 @@ textarea { resize: none; }
           }
           Store.upsertConversation(host, conv);
           await Store.saveDomains();
-          ScheduleBackup.mark();
         }
       }
     },
@@ -11085,6 +11382,7 @@ textarea { resize: none; }
       if (RemoteHistory.isStale()) {
         RemoteHistory.refresh().then((ok) => { if (ok && this.panel === panel) paint(); });
       }
+      Cloud.refresh(host).then((ok) => { if (ok && this.panel === panel) paint(); });
 
       sheet.append(header, list);
       panel.append(overlay, sheet);
@@ -11108,7 +11406,9 @@ textarea { resize: none; }
       // message count to show for it.
       const meta = AgentsMode.isRemote(c)
         ? `Agents${c._remoteOnly ? ' · サーバー上の会話' : ''}`
-        : `${msgs.filter((m) => m.role !== 'system' && !m._synthetic && !m._tool).length} msg`;
+        : Cloud.isStub(c)
+          ? `${c.msgCount || 0} msg · クラウド`
+          : `${msgs.filter((m) => m.role !== 'system' && !m._synthetic && !m._tool).length} msg`;
       main.append(
         el('div', { class: 'text-sm font-medium truncate' }, c.title || snippet.slice(0, 50) || '(無題)'),
         el('div', { class: 'text-xs text-zinc-500 truncate' }, `${fmtDate(c.updatedAt || c.createdAt)} · ${meta}`)
@@ -11124,12 +11424,14 @@ textarea { resize: none; }
           if (c._remoteOnly) {
             RemoteHistory.drop(host, c.id);
             AgentsMode.deleteSession(c.agent.sessionId);
+          } else if (c._cloudOnly) {
+            Cloud.drop(host, c.id);
+            await Cloud.forget([c]);
           } else {
             Store.removeConversation(host, c.id);
             await Store.saveDomains();
           }
           row.remove();
-          ScheduleBackup.mark();
         }
       });
       row.append(badge, main, del);
@@ -11280,7 +11582,7 @@ textarea { resize: none; }
       { id: 'domains', label: 'ドメイン' },
       { id: 'agents',  label: 'Agents API' },
       { id: 'github',  label: 'GitHub' },
-      { id: 'backup',  label: 'バックアップ' }
+      { id: 'cloud',   label: 'クラウド保存' }
     ],
 
     async open() {
@@ -11341,8 +11643,8 @@ textarea { resize: none; }
         case 'github':
           body.append(this.sectionGitHub(), this.sectionGists());
           break;
-        case 'backup':
-          body.append(this.sectionBackup());
+        case 'cloud':
+          body.append(this.sectionCloud());
           break;
       }
     },
@@ -11748,13 +12050,18 @@ textarea { resize: none; }
       box.append(el('p', { class: 'text-xs text-zinc-500' }, 'ドメインを選択すると、そのドメインのシステムプロンプト上書き・テンプレート・会話履歴を編集できます。'));
 
       const current = getDomain();
-      const others = Object.keys(Store.domains).filter((d) => d !== current).sort();
-      const ordered = [current, ...others];
-
       const wrap = el('div', { class: 'divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden' });
+      // Conversation counts per host from the storage Worker, when signed in
+      // (its conversations are not in this device's storage).
+      let cloudHosts = new Map();
+      const paintRows = () => {
+      clear(wrap);
+      const others = [...new Set([...Object.keys(Store.domains), ...cloudHosts.keys()])].filter((d) => d !== current).sort();
+      const ordered = [current, ...others];
       for (const d of ordered) {
         const dom = Store.domains[d] || {};
-        const convs = (dom.conversations || []).length;
+        const local = dom.conversations || [];
+        const convs = local.length + Math.max(0, (cloudHosts.get(d) || 0) - local.filter((c) => c.cloud).length);
         const tpls = (dom.templates || []).length;
         const hasPrompt = !!(dom.systemPrompt && String(dom.systemPrompt).trim());
         const isCurrent = d === current;
@@ -11775,6 +12082,14 @@ textarea { resize: none; }
         });
         wrap.append(row);
       }
+      };
+      paintRows();
+      if (Cloud.enabled()) {
+        Cloud.stats().then((st) => {
+          cloudHosts = new Map(((st && st.hosts) || []).map((h) => [h.host, h.count]));
+          if (wrap.isConnected) paintRows();
+        }, (e) => console.warn('[aicx] could not read cloud stats:', e));
+      }
       box.append(wrap);
 
       // Bulk action: delete all conversation history across every domain,
@@ -11790,12 +12105,15 @@ textarea { resize: none; }
           : '会話履歴はまだありません。'
       ));
       const bulkBtn = Form.btn('全ドメインの会話履歴を一括削除', async () => {
-        if (!totals.convs) return;
-        if (!await UI.confirm(`全 ${totals.domains} ドメインの会話履歴 (${totals.convs.toLocaleString()} 件) をすべて削除します。テンプレート・プロンプト上書き・その他設定は残ります。続行しますか?`)) return;
+        if (!totals.convs && !Cloud.enabled()) return;
+        if (!await UI.confirm(`全 ${totals.domains} ドメインの会話履歴 (${totals.convs.toLocaleString()} 件) をすべて削除します。${Cloud.enabled() ? 'クラウド保存の会話もすべて削除されます。' : ''}テンプレート・プロンプト上書き・その他設定は残ります。続行しますか?`)) return;
         for (const host of Object.keys(Store.domains)) {
           if (!Store.domains[host]) continue;
-          AgentsMode.forget(Store.domains[host].conversations);
+          Store.forget(Store.domains[host].conversations);
           Store.domains[host].conversations = [];
+        }
+        if (Cloud.enabled()) {
+          try { await Cloud.wipe(); } catch (e) { UI.toast(`クラウド上の会話を削除できませんでした: ${e.message}`, 'error'); }
         }
         // After the wipe, drop any domain entry whose templates / prompt
         // override / extract-mode are also empty — otherwise domains that
@@ -11810,68 +12128,125 @@ textarea { resize: none; }
         this.close();
         this.open();
       }, 'bg-red-600 text-white w-full disabled:opacity-50');
-      if (!totals.convs) bulkBtn.disabled = true;
+      if (!totals.convs && !Cloud.enabled()) bulkBtn.disabled = true;
       bulkWrap.append(bulkBtn);
       box.append(bulkWrap);
 
       return box;
     },
 
-    sectionBackup() {
+    sectionCloud() {
       const box = el('section', { class: 'space-y-3' });
-      box.append(Form.sectionTitle('Google Drive バックアップ'));
-
-      const info = el('div', { class: 'text-xs text-zinc-500 space-y-1' });
-      info.append(el('p', {}, '設定と会話履歴を Google Drive の「App Data」領域に保存します。'));
-      info.append(el('p', {}, [
-        '1. ',
-        (() => { const a = el('a', { href: 'https://console.cloud.google.com/apis/credentials', target: '_blank', rel: 'noopener', class: 'underline text-indigo-600 dark:text-indigo-400' }, 'Google Cloud Console'); return a; })(),
-        ' で OAuth クライアント ID を作成（種類: ウェブアプリ）。'
-      ]));
-      info.append(el('p', {}, `2. 承認済みリダイレクト URI に現在のページ (${location.origin + location.pathname}) を登録。`));
-      info.append(el('p', {}, '3. 下のフィールドにクライアント ID を貼り付け、「接続」を押す。'));
-      box.append(info);
-
-      box.append(Form.label('OAuth クライアント ID'));
-      box.append(Form.input(Store.settings.driveClientId, (v) => { Store.settings.driveClientId = v.trim(); Store.saveSettings(); }, { placeholder: 'xxxxx.apps.googleusercontent.com' }));
-
-      const statusLine = el('div', { class: 'text-xs' });
-      const updateStatus = () => {
-        const valid = Drive.isTokenValid();
-        clear(statusLine);
-        statusLine.className = 'text-xs ' + (valid ? 'text-emerald-600' : 'text-zinc-500');
-        statusLine.textContent = valid
-          ? `接続中 · 期限: ${fmtDate(Store.settings.driveTokenExp)}${Store.settings.lastBackupAt ? ` · 最終バックアップ: ${fmtDate(Store.settings.lastBackupAt)}` : ''}`
-          : '未接続';
+      box.append(Form.sectionTitle('クラウド保存 (Cloudflare Workers)'));
+      box.append(el('p', { class: 'text-xs text-zinc-500' },
+        '会話の本文と添付ファイルを、自分で用意した Cloudflare Worker (D1 + R2) に保存します。UserScript マネージャーのストレージには一覧などの小さな情報だけが残るため、履歴が増えてもページの読み込みが重くなりません。会話は開いたときに読み込まれ、同じアカウントの他のデバイスからも見えます。Worker の作り方はリポジトリの worker/README.md を参照してください。'));
+      if (!SecretKV.available() || !_gmXhr) {
+        box.append(el('p', { class: 'text-xs text-red-600' }, 'この環境では GM ストレージまたは GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。'));
+        return box;
+      }
+      const body = el('div', { class: 'space-y-3' });
+      box.append(body);
+      const muted = 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200';
+      const busy = (btn, fn) => async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try { await fn(); } catch (e) { UI.toast((e && e.message) || String(e), 'error'); } finally { btn.disabled = false; }
       };
-      updateStatus();
-      box.append(statusLine);
 
-      const row = el('div', { class: 'flex flex-wrap gap-2' });
-      row.append(Form.btn('接続', async () => {
-        if (!Store.settings.driveClientId) { UI.toast('クライアント ID を入力してください', 'error'); return; }
-        if (!await UI.confirm('Google 認証のため現在のページを離れます。入力中のフォーム等があれば保存してください。続行しますか?')) return;
-        try { Drive.startOAuth(Store.settings.driveClientId); } catch (e) { UI.toast(e.message, 'error'); }
-      }));
-      row.append(Form.btn('今すぐバックアップ', async () => {
-        try { await Drive.upload(); UI.toast('バックアップしました', 'success'); updateStatus(); }
-        catch (e) { UI.toast(e.message, 'error'); }
-      }, 'bg-emerald-600 text-white'));
-      row.append(Form.btn('Drive から復元', async () => {
-        if (!await UI.confirm('現在の設定/履歴を上書きします。続行しますか?')) return;
-        try { await Drive.download(); UI.toast('復元しました', 'success'); this.close(); this.open(); }
-        catch (e) { UI.toast(e.message, 'error'); }
-      }, 'bg-zinc-200 dark:bg-zinc-700 text-zinc-800 dark:text-zinc-100'));
-      row.append(Form.btn('切断', async () => { await Drive.signOut(); updateStatus(); }, 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'));
-      box.append(row);
+      const paint = () => {
+        clear(body);
+        const user = Store.settings.cloudUser;
+        if (user && Cloud.url()) {
+          body.append(el('div', { class: 'text-xs space-y-1' }, [
+            el('div', { class: 'text-emerald-600' }, `接続中: ${user.name} (${Cloud.url()})`),
+            el('div', { class: 'text-zinc-500' }, '同じアカウントを他のデバイスで使うには、下の「トークンをコピー」で取得したトークンをそのデバイスの「トークンでログイン」に貼り付けてください。トークンは他人に教えないでください。')
+          ]));
+          const stat = el('p', { class: 'text-[11px] text-zinc-500' }, '保存状況を確認中…');
+          body.append(stat);
+          const paintStat = async () => {
+            const pending = Cloud.pendingCount();
+            try {
+              const st = await Cloud.stats();
+              const mb = ((st.bytes || 0) / 1048576).toFixed(1);
+              stat.textContent = `クラウド: ${st.conversations.toLocaleString()} 会話 / ${st.hosts.length} ドメイン / 約 ${mb} MB`
+                + (pending ? ` · このデバイスで未送信: ${pending} 件` : ' · 未送信の会話はありません');
+            } catch (e) {
+              stat.textContent = `クラウドに接続できませんでした: ${(e && e.message) || e}` + (pending ? ` (未送信: ${pending} 件)` : '');
+            }
+          };
+          Store.loadAllDomains().catch(() => {}).then(paintStat);
 
-      const autoWrap = el('label', { class: 'flex items-center gap-2 text-sm' });
-      const chk = el('input', { type: 'checkbox', class: 'w-4 h-4' });
-      chk.checked = !!Store.settings.autoBackup;
-      chk.addEventListener('change', () => { Store.settings.autoBackup = chk.checked; Store.saveSettings(); });
-      autoWrap.append(chk, el('span', {}, '会話更新時に自動バックアップ (接続中のみ)'));
-      box.append(autoWrap);
+          const row = el('div', { class: 'flex flex-wrap gap-2' });
+          const sync = Form.btn('今すぐ同期', null, 'bg-indigo-600 text-white disabled:opacity-50');
+          sync.addEventListener('click', busy(sync, async () => {
+            const n = await Cloud.migrate();
+            const left = Cloud.pendingCount();
+            UI.toast(left ? `${n} 件送信しました (未送信 ${left} 件。通信を確認してください)` : (n ? `${n} 件送信しました` : '送信が必要な会話はありません'), left ? 'error' : 'success');
+            paintStat();
+          }));
+          const copy = Form.btn('トークンをコピー', null, `${muted} disabled:opacity-50`);
+          copy.addEventListener('click', busy(copy, async () => {
+            const ok = await copyToClipboard(await Cloud.token());
+            UI.toast(ok ? 'トークンをコピーしました' : 'コピーに失敗しました', ok ? 'success' : 'error');
+          }));
+          const out = Form.btn('ログアウト', null, `${muted} disabled:opacity-50`);
+          out.addEventListener('click', busy(out, async () => {
+            await Store.loadAllDomains();
+            const pending = Cloud.pendingCount();
+            if (pending) await Cloud.flush().catch(() => {});
+            const left = Cloud.pendingCount();
+            const msg = left
+              ? `このデバイスにまだクラウドへ送れていない会話が ${left} 件あります。ログアウトしてもこのデバイスには残り、次にログインしたときに送信されます。ログアウトしますか?`
+              : 'このデバイスでクラウド保存からログアウトします。クラウド上の会話は残り、同じトークンでログインすると再び表示されます。続行しますか?';
+            if (!await UI.confirm(msg)) return;
+            await Cloud.signOut();
+            UI.toast('ログアウトしました', 'success');
+            paint();
+          }));
+          row.append(sync, copy, out);
+          body.append(row);
+          return;
+        }
 
+        // Not signed in: the Worker URL, then register or sign in.
+        body.append(Form.label('Worker の URL'));
+        const urlInput = Form.input(Store.settings.cloudUrl || '', () => {}, { placeholder: 'https://aicx-storage.xxxx.workers.dev', inputmode: 'url' });
+        body.append(urlInput);
+
+        const reg = el('div', { class: 'space-y-2 p-3 rounded-lg border border-zinc-200 dark:border-zinc-700' });
+        reg.append(el('div', { class: 'text-xs font-semibold text-zinc-700 dark:text-zinc-200' }, '新規登録 (招待コード)'));
+        reg.append(el('p', { class: 'text-[11px] text-zinc-500' }, 'Worker の管理者から受け取った招待コードと、表示名を入力してください。登録すると、あなた専用の保存領域とアクセストークンが作られます。'));
+        const invite = Form.input('', () => {}, { placeholder: '招待コード', type: 'password', autocomplete: 'off' });
+        const name = Form.input('', () => {}, { placeholder: '表示名 (例: 山田)' });
+        const regBtn = Form.btn('登録してこのデバイスで使う', null, 'bg-indigo-600 text-white disabled:opacity-50');
+        regBtn.addEventListener('click', busy(regBtn, async () => {
+          const user = await Cloud.register(urlInput.value, invite.value, name.value);
+          UI.toast(`登録しました: ${user.name}。このデバイスの履歴をクラウドへ送信します`, 'success');
+          paint();
+          const n = await Cloud.migrate().catch((e) => { UI.toast(`送信に失敗しました: ${e.message}`, 'error'); return 0; });
+          if (n) UI.toast(`${n} 件の会話をクラウドへ送信しました`, 'success');
+          paint();
+        }));
+        reg.append(invite, name, regBtn);
+        body.append(reg);
+
+        const login = el('div', { class: 'space-y-2 p-3 rounded-lg border border-zinc-200 dark:border-zinc-700' });
+        login.append(el('div', { class: 'text-xs font-semibold text-zinc-700 dark:text-zinc-200' }, 'トークンでログイン (登録済みのアカウント)'));
+        login.append(el('p', { class: 'text-[11px] text-zinc-500' }, '別のデバイスで登録済みの場合は、そのデバイスの「トークンをコピー」で取得したアクセストークンを貼り付けてください。'));
+        const token = Form.input('', () => {}, { placeholder: 'aicx_…', type: 'password', autocomplete: 'off' });
+        const loginBtn = Form.btn('ログイン', null, 'bg-zinc-800 text-white dark:bg-zinc-200 dark:text-zinc-900 disabled:opacity-50');
+        loginBtn.addEventListener('click', busy(loginBtn, async () => {
+          const user = await Cloud.signIn(urlInput.value, token.value);
+          UI.toast(`ログインしました: ${user.name}。このデバイスの履歴をクラウドへ送信します`, 'success');
+          paint();
+          const n = await Cloud.migrate().catch((e) => { UI.toast(`送信に失敗しました: ${e.message}`, 'error'); return 0; });
+          if (n) UI.toast(`${n} 件の会話をクラウドへ送信しました`, 'success');
+          paint();
+        }));
+        login.append(token, loginBtn);
+        body.append(login);
+      };
+      paint();
       return box;
     },
 
@@ -12292,7 +12667,7 @@ textarea { resize: none; }
       const box = el('section', { class: 'space-y-1' });
       box.append(Form.sectionTitle('情報'));
       const v = scriptVersion();
-      box.append(el('p', { class: 'text-xs text-zinc-500' }, `AI Chat Overlay${v ? ` v${v}` : ''} · Tailwind CSS · Gemini API · Claude API · GitHub Gist · Google Drive`));
+      box.append(el('p', { class: 'text-xs text-zinc-500' }, `AI Chat Overlay${v ? ` v${v}` : ''} · Tailwind CSS · Gemini API · Claude API · GitHub Gist · Cloudflare Workers`));
       return box;
     }
   };
@@ -12420,18 +12795,21 @@ textarea { resize: none; }
       const list = el('div', { class: 'divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden' });
       const render = () => {
         clear(list);
-        if (!dom.conversations.length) {
+        // This device's conversations plus the storage Worker's.
+        const convs = dom.conversations.concat(Cloud.extras(host, new Set(dom.conversations.map((c) => c.id))))
+          .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+        if (!convs.length) {
           list.append(el('p', { class: 'text-xs text-zinc-500 p-3' }, 'このドメインでの会話はまだありません。'));
           return;
         }
-        for (const c of dom.conversations) {
+        for (const c of convs) {
           const row = el('div', { class: 'flex items-start gap-2 p-3' });
           const main = el('div', { class: 'flex-1 min-w-0' });
           const msgs = c.messages || [];
           const preview = (msgs.find((m) => m.role === 'user' && !m._synthetic) || {}).content || '';
           main.append(
             el('div', { class: 'text-sm font-medium truncate' }, c.title || preview.slice(0, 50) || '(無題)'),
-            el('div', { class: 'text-xs text-zinc-500 truncate' }, `${fmtDate(c.updatedAt || c.createdAt)} · ${AgentsMode.isRemote(c) ? 'Agents' : `${msgs.filter((m) => m.role !== 'system' && !m._synthetic).length} msg`}`)
+            el('div', { class: 'text-xs text-zinc-500 truncate' }, `${fmtDate(c.updatedAt || c.createdAt)} · ${AgentsMode.isRemote(c) ? 'Agents' : Cloud.isStub(c) ? `${c.msgCount || 0} msg · クラウド` : `${msgs.filter((m) => m.role !== 'system' && !m._synthetic).length} msg`}`)
           );
           if (preview && preview !== c.title) {
             main.append(el('div', { class: 'text-xs text-zinc-400 dark:text-zinc-500 mt-1 line-clamp-2 break-words' }, preview.slice(0, 160)));
@@ -12452,6 +12830,8 @@ textarea { resize: none; }
           del.appendChild(icon('trash', 'w-4 h-4'));
           del.addEventListener('click', async () => {
             if (await UI.confirm('この会話を削除しますか?')) {
+              Store.forget([c]);
+              Cloud.drop(host, c.id);
               dom.conversations = dom.conversations.filter((x) => x.id !== c.id);
               await Store.saveDomains();
               render();
@@ -12463,6 +12843,7 @@ textarea { resize: none; }
         }
       };
       render();
+      Cloud.refresh(host).then((ok) => { if (ok && list.isConnected) render(); });
       box.append(list);
       return box;
     },
@@ -12472,26 +12853,18 @@ textarea { resize: none; }
       box.append(Form.sectionTitle('危険な操作'));
       const btn = Form.btn('このドメインの全データを削除', async () => {
         if (!await UI.confirm(`${host} の会話・テンプレート・プロンプト設定を全て削除します。続行しますか?`)) return;
-        if (Store.domains[host]) AgentsMode.forget(Store.domains[host].conversations);
+        if (Store.domains[host]) Store.forget(Store.domains[host].conversations);
         delete Store.domains[host];
         await Store.saveDomains();
+        if (Cloud.enabled()) {
+          try { await Cloud.wipe(host); } catch (e) { UI.toast(`クラウド上の会話を削除できませんでした: ${e.message}`, 'error'); }
+        }
         UI.toast('削除しました', 'success');
         this.close();
       }, 'bg-red-600 text-white w-full');
       box.append(btn);
       return box;
     }
-  };
-
-  // =========================================================================
-  // 16. Auto-backup scheduler (debounced)
-  // =========================================================================
-  const ScheduleBackup = {
-    mark: debounce(async () => {
-      if (!Store.settings.autoBackup) return;
-      if (!Drive.isTokenValid()) return;
-      try { await Drive.upload(); } catch (e) { console.warn('[aicx] auto-backup failed:', e); }
-    }, 5000)
   };
 
   // =========================================================================
@@ -12502,8 +12875,6 @@ textarea { resize: none; }
     // first clicked (Store.ensureDomain), so its size no longer adds to the
     // load of every page on every site.
     await Store.load();
-    // If coming back from OAuth, consume hash
-    Drive.consumeOAuthHash();
     // Styles ship as a precompiled CSS string injected into a Shadow Root,
     // so there is no runtime class scan, no MutationObserver on the host
     // document, and no network fetch for a styling library. The large

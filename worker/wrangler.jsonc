@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aicx-storage",
+  "main": "src/index.js",
+  // The newest date the pinned Wrangler's runtime (workerd 1.20261127) supports.
+  "compatibility_date": "2026-11-27",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.01 }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aicx-storage",
+      // `npx wrangler d1 create aicx-storage` prints the id; put it here
+      // (see README.md).
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "aicx-storage" }
+  ]
+  // Secret (not in this file): INVITE_CODE — `npx wrangler secret put INVITE_CODE`
+}

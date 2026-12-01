@@ -1,0 +1,16 @@
+{
+  "name": "aicx-storage-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI Chat Overlay の会話保存用 Cloudflare Worker (D1 + R2)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply aicx-storage --local",
+    "migrate:remote": "wrangler d1 migrations apply aicx-storage --remote"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}
