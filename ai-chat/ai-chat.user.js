@@ -2,9 +2,9 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.1.0
-// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history (optionally kept in your own Cloudflare Worker and loaded on demand, shared across devices and per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
-// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴は自分の Cloudflare Worker (D1 + R2) に保存して必要なときだけ読み込め、ユーザーごとに分けてデバイス間で共有できる。iOS Safari 最適化。
+// @version      3.2.0
+// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
+// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
 // @match        *://*/*
 // @run-at       document-idle
@@ -447,6 +447,7 @@
     _saving: Promise.resolve(),
     async load() {
       this.settings = Object.assign({}, DEFAULT_SETTINGS, await KV.get('settings', {}));
+      this._base = this.snapshotSettings();
       // Seed addedModels for users upgrading from a single-model layout so
       // their previously-selected model survives in the chat picker.
       if (!Array.isArray(this.settings.addedModels)) this.settings.addedModels = [];
@@ -506,7 +507,28 @@
       }
       return changed;
     },
-    async saveSettings() { await KV.set('settings', this.settings); },
+    // Saves the settings. Another tab (or a sync applied there) may have
+    // saved since this page read them: a setting this page has not changed
+    // takes the stored value instead of writing its stale copy back over it.
+    // `_base` is the settings as this page last read or wrote them.
+    _base: null,
+    snapshotSettings() {
+      const out = {};
+      for (const [k, v] of Object.entries(this.settings)) out[k] = JSON.stringify(v);
+      return out;
+    },
+    async saveSettings() {
+      const stored = await KV.get('settings', null);
+      if (stored && typeof stored === 'object' && this._base) {
+        for (const [k, v] of Object.entries(stored)) {
+          const mine = JSON.stringify(this.settings[k]);
+          if (mine === this._base[k] && JSON.stringify(v) !== mine) this.settings[k] = v;
+        }
+      }
+      await KV.set('settings', this.settings);
+      this._base = this.snapshotSettings();
+      SettingsSync.noteSoon();
+    },
 
     // What `domain:<host>` holds for domain `d`, without touching `d`.
     //   - Remote Agents conversations (AgentsMode.isRemote) are reduced to a
@@ -635,6 +657,8 @@
       const run = this._saving.then(() => this._saveDomainsNow());
       this._saving = run.catch(() => {});
       if (!quiet) run.then(() => Cloud.schedule(), () => {});
+      // Domain settings (prompt override, templates, extract mode) sync too.
+      run.then(() => SettingsSync.noteSoon(), () => {});
       return run;
     },
     async _saveDomainsNow() {
@@ -2385,6 +2409,14 @@
       await Store.saveSettings();
       this._items.clear();
       this._at.clear();
+      // Settings follow the account: the first sync takes the Worker's.
+      await SettingsSync.reset();
+      try {
+        await SettingsSync.sync();
+      } catch (e) {
+        console.warn('[aicx] first settings sync failed; retrying later:', e);
+        SettingsSync.schedule(SettingsSync.RETRY_MS);
+      }
     },
     // Forgets the account on this device. What the Worker holds stays there
     // (the same token signs in again); the conversations only it had are
@@ -2398,6 +2430,7 @@
       this._token = '';
       Store.settings.cloudUser = null;
       await Store.saveSettings();
+      await SettingsSync.reset();
       this._items.clear();
       this._at.clear();
     },
@@ -2668,6 +2701,254 @@
   };
 
   // =========================================================================
+  // 5a. Settings sync (storage Worker)
+  // =========================================================================
+  //
+  // Signed in to cloud storage, the settings follow the user to every
+  // device: the global settings (API keys included), the domain settings
+  // (prompt override, templates, extract mode) and the GitHub token. GM
+  // storage stays the local cache — startup reads only it, so syncing adds
+  // nothing to a page load.
+  //
+  //   - Every setting is its own entry ("s:<key>", "d:<host>:<key>",
+  //     "x:githubToken") with the time it last changed. The Worker keeps the
+  //     newest per entry, so devices changing different settings never
+  //     overwrite each other.
+  //   - `settingsSync` (KV) remembers, per entry, the hash of the value as
+  //     last synced and when it changed. A save that changes a value marks
+  //     the entry to be sent (noteLocal), and a sync shortly after sends it.
+  //   - Every sync answers with all the Worker's entries; the ones newer
+  //     than what is here are applied (apply). Besides after a change, a
+  //     sync runs in the background at startup when the last one is old,
+  //     and when the menu or the settings open.
+  //   - The first sync of a device (link) takes what the Worker has; only
+  //     settings the Worker lacks go up from this device.
+  // Device-specific settings — button position, sheet height, the Worker
+  // connection itself, the Agents transport — are not synced.
+  const SettingsSync = {
+    KEY: 'settingsSync',
+    LOCAL_KEYS: new Set(['buttonPos', 'chatHeightPct', 'cloudUrl', 'cloudUser', 'agentsTransport']),
+    DOMAIN_KEYS: ['systemPrompt', 'pageExtractMode', 'templates'],
+    NOTE_DELAY_MS: 400,
+    PUSH_DELAY_MS: 1500,
+    RETRY_MS: 30_000,
+    STARTUP_MAX_AGE_MS: 10 * 60_000,
+    MENU_MAX_AGE_MS: 60_000,
+    _noteTimer: null,
+    _syncTimer: null,
+    _chain: Promise.resolve(),
+    _applying: false,
+
+    enabled() { return Cloud.enabled(); },
+    hashOf(v) {
+      const t = JSON.stringify(v === undefined ? null : v);
+      return `${GistPublish.hash(t)}:${t.length}`;
+    },
+    isEmpty(v) { return v == null || v === '' || v === 'inherit' || (Array.isArray(v) && !v.length); },
+
+    // Read afresh each time: other tabs update it too. A different signed-in
+    // user starts over.
+    async state() {
+      const raw = await KV.get(this.KEY, null);
+      const uid = (Store.settings.cloudUser && Store.settings.cloudUser.id) || null;
+      const st = raw && typeof raw === 'object' && raw.user === uid ? raw : { user: uid, linked: false, pulledAt: 0, keys: {} };
+      if (!st.keys || typeof st.keys !== 'object') st.keys = {};
+      return st;
+    },
+    saveState(st) { return KV.set(this.KEY, st); },
+    reset() { return KV.del(this.KEY); },
+
+    // The current value here of every synced entry. A domain this page has
+    // loaded and that no longer has a value it once synced reads as cleared.
+    async current(st) {
+      const out = {};
+      for (const k of Object.keys(DEFAULT_SETTINGS)) {
+        if (this.LOCAL_KEYS.has(k)) continue;
+        out[`s:${k}`] = Store.settings[k] === undefined ? null : Store.settings[k];
+      }
+      for (const [host, d] of Object.entries(Store.domains)) {
+        if (!d) continue;
+        for (const f of this.DOMAIN_KEYS) out[`d:${host}:${f}`] = d[f] === undefined ? null : d[f];
+      }
+      for (const k of Object.keys((st && st.keys) || {})) {
+        if (k in out || !k.startsWith('d:')) continue;
+        if (Store._stored.has(k.slice(2, k.lastIndexOf(':')))) out[k] = null;
+      }
+      out['x:githubToken'] = (await GitHub.token()) || null;
+      return out;
+    },
+
+    // Marks the entries whose value changed here since they were last synced.
+    async noteLocal() {
+      if (!this.enabled() || this._applying) return false;
+      const st = await this.state();
+      if (!st.linked) return false;
+      const cur = await this.current(st);
+      let dirty = false;
+      for (const [k, v] of Object.entries(cur)) {
+        const prev = st.keys[k];
+        if (!prev && this.isEmpty(v)) continue;
+        const h = this.hashOf(v);
+        if (prev && prev.h === h) continue;
+        st.keys[k] = { h, t: now(), dirty: true };
+        dirty = true;
+      }
+      if (dirty) await this.saveState(st);
+      return dirty;
+    },
+    // Called after every save of settings or domains (debounced).
+    noteSoon() {
+      if (!this.enabled() || this._applying) return;
+      clearTimeout(this._noteTimer);
+      this._noteTimer = setTimeout(() => {
+        this.noteLocal().then((dirty) => { if (dirty) this.schedule(); }, (e) => console.warn('[aicx] settings sync (note) failed:', e));
+      }, this.NOTE_DELAY_MS);
+    },
+    schedule(ms = this.PUSH_DELAY_MS) {
+      if (!this.enabled()) return;
+      clearTimeout(this._syncTimer);
+      this._syncTimer = setTimeout(() => {
+        this.sync().catch((e) => {
+          console.warn('[aicx] settings sync failed; retrying later:', e);
+          this.schedule(this.RETRY_MS);
+        });
+      }, ms);
+    },
+
+    // One sync at a time per page.
+    exclusive(fn) {
+      const run = this._chain.then(fn);
+      this._chain = run.catch(() => {});
+      return run;
+    },
+
+    // Sends the changes made here and applies the Worker's newer ones.
+    // `maxAge`: skip when the last sync is more recent than that.
+    sync({ maxAge = 0 } = {}) {
+      if (!this.enabled()) return Promise.resolve(false);
+      return this.exclusive(async () => {
+        let st = await this.state();
+        if (maxAge && st.linked && now() - (st.pulledAt || 0) < maxAge) return false;
+        if (!st.linked) return this.link(st);
+        await this.noteLocal();
+        st = await this.state();
+        const cur = await this.current(st);
+        const entries = Object.entries(st.keys).filter(([, e]) => e.dirty)
+          .map(([key, e]) => ({ key, value: key in cur ? cur[key] : null, updatedAt: e.t }));
+        const r = entries.length
+          ? await Cloud.call('PUT', '/v1/settings', { entries })
+          : await Cloud.call('GET', '/v1/settings');
+        await this.apply((r && r.entries) || [], st);
+        return true;
+      });
+    },
+
+    // The first sync of this device for this user: the Worker's settings are
+    // taken over, and the settings it lacks go up from here.
+    async link(st) {
+      const r = await Cloud.call('GET', '/v1/settings');
+      const server = (r && r.entries) || [];
+      st.keys = {};
+      await this.apply(server, st);
+      // Domain settings of every host this device has, not just the loaded.
+      await Store.loadAllDomains();
+      const have = new Set(server.map((e) => e.key));
+      const cur = await this.current(st);
+      const t = now();
+      const entries = [];
+      for (const [k, v] of Object.entries(cur)) {
+        if (have.has(k) || this.isEmpty(v)) continue;
+        st.keys[k] = { h: this.hashOf(v), t, dirty: true };
+        entries.push({ key: k, value: v, updatedAt: t });
+      }
+      st.linked = true;
+      await this.saveState(st);
+      if (entries.length) {
+        const r2 = await Cloud.call('PUT', '/v1/settings', { entries });
+        await this.apply((r2 && r2.entries) || [], st);
+      }
+      return true;
+    },
+
+    // Merges the Worker's entries in: an entry newer than ours replaces our
+    // value; ours stays (still to be sent) when it is the newer one.
+    async apply(entries, st) {
+      let settings = false;
+      let domains = false;
+      let theme = false;
+      this._applying = true;
+      try {
+        for (const e of entries) {
+          if (!e || typeof e.key !== 'string') continue;
+          const local = st.keys[e.key];
+          const h = this.hashOf(e.value);
+          if (local && local.h === h) {
+            // Already the same here (or just accepted from us).
+            if (!local.dirty || local.t <= e.updatedAt) st.keys[e.key] = { h, t: Math.max(local.t, e.updatedAt), dirty: false };
+            continue;
+          }
+          if (local && local.t >= e.updatedAt) continue;
+          const kind = await this.setLocal(e.key, e.value);
+          if (kind === 's') { settings = true; if (e.key === 's:theme') theme = true; }
+          if (kind === 'd') domains = true;
+          st.keys[e.key] = { h, t: e.updatedAt, dirty: false };
+        }
+        st.pulledAt = now();
+        await this.saveState(st);
+        if (settings) await Store.saveSettings();
+        if (domains) await Store.saveDomains({ quiet: true });
+      } finally {
+        this._applying = false;
+      }
+      if (theme) Theme.apply();
+    },
+
+    // Writes one entry's value here. Returns 's', 'd' or 'x' (what changed),
+    // or '' for an entry this version does not know.
+    async setLocal(key, value) {
+      const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+      if (key.startsWith('s:')) {
+        const k = key.slice(2);
+        if (!(k in DEFAULT_SETTINGS) || this.LOCAL_KEYS.has(k)) return '';
+        Store.settings[k] = value == null ? clone(DEFAULT_SETTINGS[k]) : value;
+        return 's';
+      }
+      if (key.startsWith('d:')) {
+        const i = key.lastIndexOf(':');
+        const host = key.slice(2, i);
+        const f = key.slice(i + 1);
+        if (!host || !this.DOMAIN_KEYS.includes(f)) return '';
+        await Store.ensureDomain(host);
+        const d = Store.getDomain(host);
+        if (value == null) {
+          if (f === 'systemPrompt') d.systemPrompt = '';
+          else if (f === 'templates') d.templates = [];
+          else delete d[f];
+        } else {
+          d[f] = value;
+        }
+        return 'd';
+      }
+      if (key === 'x:githubToken') {
+        await GitHub.setToken(value || '');
+        return 'x';
+      }
+      return '';
+    },
+
+    // For the settings screen: when the last sync was, and how many changes
+    // wait to be sent.
+    async status() {
+      const st = await this.state();
+      return {
+        linked: !!st.linked,
+        pulledAt: st.pulledAt || 0,
+        pending: Object.values(st.keys).filter((e) => e && e.dirty).length
+      };
+    }
+  };
+
+  // =========================================================================
   // 5b. GitHub Gist client
   // =========================================================================
   // Publishes userscripts as secret Gists (see GistPublish). Requests go
@@ -2698,6 +2979,7 @@
       else await SecretKV.del(GITHUB_TOKEN_KEY);
       this._token = v;
       this._loaded = true;
+      SettingsSync.noteSoon();
     },
 
     async request(method, path, body) {
@@ -3988,8 +4270,10 @@ textarea { resize: none; }
       await UI.ensureTailwindLoaded();
       await loading;
       // Conversations of this host that did not reach the storage Worker
-      // yet (offline, an error) go up now.
+      // yet (offline, an error) go up now, and settings changed on another
+      // device come in.
       Cloud.schedule();
+      SettingsSync.sync({ maxAge: SettingsSync.MENU_MAX_AGE_MS }).catch((e) => console.warn('[aicx] settings sync failed:', e));
       // A second click while the first was still loading opened it already.
       if (!this.menuEl) this.openMenu();
     },
@@ -11589,6 +11873,11 @@ textarea { resize: none; }
       // The domain list and the history totals span every domain, which a
       // page otherwise never loads.
       try { await Store.loadAllDomains(); } catch (e) { console.warn('[aicx] history load failed:', e); }
+      // Show the settings as synced, if the Worker answers quickly.
+      await Promise.race([
+        SettingsSync.sync({ maxAge: 15_000 }).catch((e) => console.warn('[aicx] settings sync failed:', e)),
+        new Promise((r) => setTimeout(r, 1500))
+      ]);
       this.close();
 
       const tabBar = el('div', { class: 'flex border-b border-zinc-200 dark:border-zinc-800 shrink-0 overflow-x-auto' });
@@ -12139,7 +12428,7 @@ textarea { resize: none; }
       const box = el('section', { class: 'space-y-3' });
       box.append(Form.sectionTitle('クラウド保存 (Cloudflare Workers)'));
       box.append(el('p', { class: 'text-xs text-zinc-500' },
-        '会話の本文と添付ファイルを、自分で用意した Cloudflare Worker (D1 + R2) に保存します。UserScript マネージャーのストレージには一覧などの小さな情報だけが残るため、履歴が増えてもページの読み込みが重くなりません。会話は開いたときに読み込まれ、同じアカウントの他のデバイスからも見えます。Worker の作り方はリポジトリの worker/README.md を参照してください。'));
+        '会話の本文と添付ファイルを、自分で用意した Cloudflare Worker (D1 + R2) に保存します。UserScript マネージャーのストレージには一覧などの小さな情報だけが残るため、履歴が増えてもページの読み込みが重くなりません。会話は開いたときに読み込まれ、同じアカウントの他のデバイスからも見えます。設定 (API キー・GitHub トークン・ドメイン別設定を含む) も同期されます。Worker の作り方はリポジトリの worker/README.md を参照してください。'));
       if (!SecretKV.available() || !_gmXhr) {
         box.append(el('p', { class: 'text-xs text-red-600' }, 'この環境では GM ストレージまたは GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。'));
         return box;
@@ -12162,7 +12451,15 @@ textarea { resize: none; }
             el('div', { class: 'text-zinc-500' }, '同じアカウントを他のデバイスで使うには、下の「トークンをコピー」で取得したトークンをそのデバイスの「トークンでログイン」に貼り付けてください。トークンは他人に教えないでください。')
           ]));
           const stat = el('p', { class: 'text-[11px] text-zinc-500' }, '保存状況を確認中…');
-          body.append(stat);
+          const syncStat = el('p', { class: 'text-[11px] text-zinc-500' });
+          body.append(stat, syncStat);
+          const paintSync = async () => {
+            const st = await SettingsSync.status();
+            syncStat.textContent = !st.linked
+              ? '設定の同期: まだ同期していません'
+              : `設定の同期: 最終 ${st.pulledAt ? fmtDate(st.pulledAt) : '—'}${st.pending ? ` · 未送信 ${st.pending} 件` : ''} (API キー・GitHub トークン・ドメイン別設定を含む。FAB の位置とパネルの高さはデバイスごと)`;
+          };
+          paintSync();
           const paintStat = async () => {
             const pending = Cloud.pendingCount();
             try {
@@ -12179,9 +12476,11 @@ textarea { resize: none; }
           const row = el('div', { class: 'flex flex-wrap gap-2' });
           const sync = Form.btn('今すぐ同期', null, 'bg-indigo-600 text-white disabled:opacity-50');
           sync.addEventListener('click', busy(sync, async () => {
+            await SettingsSync.sync();
+            paintSync();
             const n = await Cloud.migrate();
             const left = Cloud.pendingCount();
-            UI.toast(left ? `${n} 件送信しました (未送信 ${left} 件。通信を確認してください)` : (n ? `${n} 件送信しました` : '送信が必要な会話はありません'), left ? 'error' : 'success');
+            UI.toast(left ? `設定を同期し、会話を ${n} 件送信しました (未送信 ${left} 件。通信を確認してください)` : `設定を同期しました${n ? `。会話を ${n} 件送信しました` : ''}`, left ? 'error' : 'success');
             paintStat();
           }));
           const copy = Form.btn('トークンをコピー', null, `${muted} disabled:opacity-50`);
@@ -12891,6 +13190,13 @@ textarea { resize: none; }
     // up here (one small read when there is none).
     AutoMode.init();
     AutoMode.boot().catch((e) => console.warn('[aicx] automation resume failed:', e));
+    // Settings changed on another device, when the last sync is old. In the
+    // background, after the page has settled: the page never waits on it.
+    if (SettingsSync.enabled()) {
+      setTimeout(() => {
+        SettingsSync.sync({ maxAge: SettingsSync.STARTUP_MAX_AGE_MS }).catch((e) => console.warn('[aicx] settings sync failed:', e));
+      }, 3000);
+    }
   }
 
   if (document.readyState === 'loading') {

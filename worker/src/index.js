@@ -6,6 +6,7 @@
 //
 //   D1  users            who may use the Worker (token stored as SHA-256)
 //       conversations    per-user index: host, title, timestamps, sizes
+//       settings         per-user settings, one row per setting
 //   R2  u/<user>/c/<conversation>/conv.json      the conversation
 //       u/<user>/c/<conversation>/a/<attachment> an attachment body
 //
@@ -17,7 +18,7 @@
 // by CORS, so no CORS headers are sent: a page's own scripts can't call
 // the API with a stolen token from the browser.
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const MAX_CONVERSATION_BYTES = 20 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const LIST_LIMIT_DEFAULT = 50;
@@ -25,6 +26,9 @@ const LIST_LIMIT_MAX = 200;
 const SWEEP_BATCH = 100;
 const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const SEEN_EVERY_MS = 3600_000;
+const SETTINGS_MAX_BYTES = 4 * 1024 * 1024;
+const SETTING_KEY_MAX = 300;
+const SETTINGS_BATCH = 50;
 
 class HttpError extends Error {
   constructor(status, code, message, extra) {
@@ -288,11 +292,48 @@ async function getAttachment(env, user, convId, attId) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Settings: one row per setting, last writer (by updatedAt) wins per row.
+// ---------------------------------------------------------------------------
+const settingsOf = (results) => results.map((r) => {
+  let value = null;
+  try { value = r.value == null ? null : JSON.parse(r.value); } catch { value = null; }
+  return { key: r.key, value, updatedAt: r.updated_at };
+});
+
+async function getSettings(env, user) {
+  const { results } = await env.DB.prepare('SELECT key, value, updated_at FROM settings WHERE user_id = ?1').bind(user.id).all();
+  return json({ entries: settingsOf(results) });
+}
+
+// Takes { entries: [{ key, value, updatedAt }] }; a row is only replaced by
+// an entry at least as new. Answers with every stored setting, so the
+// client merges the result in the same round trip.
+async function putSettings(request, env, user) {
+  const { value } = await readJson(request, SETTINGS_MAX_BYTES);
+  const entries = value && Array.isArray(value.entries) ? value.entries : null;
+  if (!entries) throw new HttpError(400, 'bad_body', 'entries は必須です');
+  const stmts = [];
+  for (const e of entries) {
+    const key = e && typeof e.key === 'string' ? e.key : '';
+    const at = int(e && e.updatedAt);
+    if (!key || key.length > SETTING_KEY_MAX || !at) throw new HttpError(400, 'bad_entry', '設定の key / updatedAt が不正です');
+    stmts.push(env.DB.prepare(
+      `INSERT INTO settings (user_id, key, value, updated_at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE excluded.updated_at >= settings.updated_at`
+    ).bind(user.id, key, e.value === undefined || e.value === null ? null : JSON.stringify(e.value), at));
+  }
+  for (let i = 0; i < stmts.length; i += SETTINGS_BATCH) await env.DB.batch(stmts.slice(i, i + SETTINGS_BATCH));
+  return getSettings(env, user);
+}
+
 // Deletes the user and everything they stored.
 async function deleteMe(env, user) {
   const removed = await deletePrefix(env.BUCKET, `u/${user.id}/`);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM conversations WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM settings WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id)
   ]);
   log('info', { message: 'user deleted', user: user.id, objects: removed });
@@ -315,6 +356,10 @@ async function route(request, env, ctx) {
     if (method === 'DELETE' && !id) return deleteMe(env, user);
   }
   if (res === 'stats' && method === 'GET' && !id) return stats(env, user);
+  if (res === 'settings' && !id) {
+    if (method === 'GET') return getSettings(env, user);
+    if (method === 'PUT') return putSettings(request, env, user);
+  }
   if (res === 'conversations') {
     if (!id) {
       if (method === 'GET') return listConversations(url, env, user);
