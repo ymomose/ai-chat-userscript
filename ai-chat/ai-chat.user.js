@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.2.1
+// @version      3.2.2
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -8790,7 +8790,8 @@ textarea { resize: none; }
         }
       } catch (e) {
         if (e && (e.name === 'AutoDead' || e.name === 'AbortError')) throw e;
-        return { error: (e && e.message) || String(e) };
+        const msg = (e && e.message) || String(e);
+        return { error: e && e.name && e.name !== 'Error' ? `${e.name}: ${msg}` : msg };
       }
     },
 
@@ -9172,12 +9173,26 @@ textarea { resize: none; }
           case 'navigate':      out = this.doNavigate(a); break;
           default:              out = { info: {} };
         }
+      } catch (e) {
+        throw this.describeError(e, this.ACTION_LABELS[call.name] || call.name);
       } finally {
         this.acting = false;
         this.unhighlight();
       }
       const settled = await this.settle(R, out.expectNav, before);
       return Object.assign({ ok: true }, out.info, settled);
+    },
+
+    ACTION_LABELS: { click: 'クリック', type_text: '入力', select_option: '選択', press_key: 'キー入力', navigate: 'ページ移動' },
+    // An error from the browser (TypeError, DOMException...) as the model and
+    // the user see it: which action failed, and the error's type, since some
+    // engines give hardly any message (Safari: "Type error"). Our own errors
+    // (plain Error) already say what is wrong and pass through.
+    describeError(e, label) {
+      if (!e || e.name === 'Error' || e.name === 'AbortError' || e.name === 'AutoDead') return e;
+      const err = new Error(`${label}の実行中にブラウザがエラーを返しました (${e.name}: ${e.message || '詳細なし'})。別の方法 (別の要素、press_key、navigate など) を試すか、request_user_action でユーザーに操作を依頼してください。`);
+      err.cause = e;
+      return err;
     },
 
     summarize(call, target) {
@@ -9250,11 +9265,31 @@ textarea { resize: none; }
     },
 
     // ---- events ------------------------------------------------------------
+    // Init of a synthetic mouse / pointer event at the element's centre.
+    // `view` is the element's own window, never this script's `window`: in a
+    // userscript manager's sandbox (Tampermonkey with @grant) that is a
+    // stand-in object the event constructors refuse with a TypeError, which
+    // Safari reports as nothing more than "Type error".
     mouseInit(target) {
       const r = target.getBoundingClientRect();
       const x = r.left + r.width / 2;
       const y = r.top + r.height / 2;
-      return { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
+      const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
+      const view = target.ownerDocument && target.ownerDocument.defaultView;
+      if (view) init.view = view;
+      return init;
+    },
+    // A synthetic event. Should even the document's window be refused as
+    // `view` (a manager that wraps it as well), the event is made without
+    // one — listeners rarely read it.
+    makeEvent(Ctor, type, init) {
+      try {
+        return new Ctor(type, init);
+      } catch (e) {
+        if (!init || !('view' in init)) throw e;
+        const { view, ...rest } = init;
+        return new Ctor(type, rest);
+      }
     },
     // Whether following `anchor` replaces the document (not a same-page
     // fragment, a download, or a non-web scheme).
@@ -9300,7 +9335,7 @@ textarea { resize: none; }
       const submitted = this.watchSubmit();
       let allowed = true;
       try {
-        allowed = target.dispatchEvent(new MouseEvent('click', init || this.mouseInit(target)));
+        allowed = target.dispatchEvent(this.makeEvent(MouseEvent, 'click', init || this.mouseInit(target)));
       } finally {
         if (restore !== null) anchor.setAttribute('target', restore);
       }
@@ -9318,13 +9353,14 @@ textarea { resize: none; }
       } catch {}
       const P = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
       const pointer = Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, init);
-      target.dispatchEvent(new P('pointerover', pointer));
-      target.dispatchEvent(new MouseEvent('mouseover', init));
-      target.dispatchEvent(new P('pointerdown', Object.assign({ buttons: 1 }, pointer)));
-      target.dispatchEvent(new MouseEvent('mousedown', Object.assign({ buttons: 1 }, init)));
+      const fire = (Ctor, type, extra) => target.dispatchEvent(this.makeEvent(Ctor, type, Object.assign({}, extra, Ctor === P ? pointer : init)));
+      fire(P, 'pointerover');
+      fire(MouseEvent, 'mouseover');
+      fire(P, 'pointerdown', { buttons: 1 });
+      fire(MouseEvent, 'mousedown', { buttons: 1 });
       if (typeof target.focus === 'function') { try { target.focus({ preventScroll: true }); } catch {} }
-      target.dispatchEvent(new P('pointerup', pointer));
-      target.dispatchEvent(new MouseEvent('mouseup', init));
+      fire(P, 'pointerup');
+      fire(MouseEvent, 'mouseup');
       const r = this.activate(target, init);
       const info = { clicked: `${this.kindOf(target) || target.tagName.toLowerCase()} "${this.nameOf(target, this.kindOf(target) || '')}"` };
       if (r.sameTab) info.note = '新しいタブで開くリンクを同じタブで開きました。';
