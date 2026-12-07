@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.2.2
+// @version      3.3.0
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -2485,16 +2485,25 @@
       this._lists.set(host, p);
       return p;
     },
+    // One page of the user's conversations on every host, newest first
+    // (Settings → 会話履歴). `next` is the `before` of the following page,
+    // null after the last one. Unlike refresh, failures throw.
+    async listAll(before) {
+      const r = await this.call('GET', `/v1/conversations?limit=${this.LIST_LIMIT}${before ? `&before=${encodeURIComponent(before)}` : ''}`);
+      return { items: (r && r.items) || [], next: (r && r.next) || null };
+    },
     // Conversations of the host the Worker listed that this page does not
     // hold, as stubs (for display; adopt() makes one part of the domain).
     extras(host, have) {
       return this.items(host).filter((m) => !have.has(m.id)).map((m) => Object.assign(this.stubOf(m), { _cloudOnly: true }));
     },
-    adopt(host, id) {
+    // `meta`: the conversation's list entry when the caller has it from
+    // elsewhere (Settings → 会話履歴 lists every host at once).
+    adopt(host, id, meta) {
       const d = Store.getDomain(host);
       const own = d.conversations.find((c) => c && c.id === id);
       if (own) return own;
-      const meta = this.items(host).find((m) => m.id === id);
+      meta = meta || this.items(host).find((m) => m.id === id);
       if (!meta) return null;
       const stub = this.stubOf(meta);
       d.conversations.push(stub);
@@ -7983,6 +7992,8 @@ textarea { resize: none; }
     _inflight: null,
     available() { return AgentsAPI.available() && !!Store.settings.anthropicApiKey; },
     items(host) { return this._items.get(host) || []; },
+    // [host, entries] for every host the last fetch saw.
+    all() { return [...this._items]; },
     isStale() { return Date.now() - this._at > this.STALE_MS; },
 
     // Fetches the newest sessions of the workspace. Resolves to true when
@@ -11724,28 +11735,35 @@ textarea { resize: none; }
       this.panel = panel;
     },
     close() { if (this.panel) { this.panel.remove(); this.panel = null; } },
-    renderItem(c, host) {
+    // The pieces of a conversation's row, shared with Settings → 会話履歴.
+    badge(c) {
       const isUserscript = c.mode === UserScriptMode.ID;
       const isAuto = c.mode === AutoMode.ID;
-      const row = el('div', { class: 'flex items-center gap-3 p-4 hover:bg-zinc-50 dark:hover:bg-zinc-800/50' });
       const badge = el('div', {
         class: `shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${isUserscript ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300' : isAuto ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'}`,
         title: isUserscript ? 'UserScript 作成モード' : isAuto ? '自動操作モード' : 'AI チャット'
       });
       badge.appendChild(icon(isUserscript ? 'code' : isAuto ? 'cursor' : 'chat', 'w-4 h-4'));
+      return badge;
+    },
+    titleOf(c) {
+      const snippet = ((c.messages || []).find((m) => m.role === 'user' && !m._synthetic && !m._tool) || {}).content || '';
+      return c.title || String(snippet).slice(0, 50) || '(無題)';
+    },
+    // A remote conversation's transcript is on the server, so there is no
+    // message count to show for it.
+    metaOf(c) {
+      if (AgentsMode.isRemote(c)) return `Agents${c._remoteOnly ? ' · サーバー上の会話' : ''}`;
+      if (Cloud.isStub(c)) return `${c.msgCount || 0} msg · クラウド`;
+      return `${(c.messages || []).filter((m) => m.role !== 'system' && !m._synthetic && !m._tool).length} msg`;
+    },
+    renderItem(c, host) {
+      const row = el('div', { class: 'flex items-center gap-3 p-4 hover:bg-zinc-50 dark:hover:bg-zinc-800/50' });
+      const badge = this.badge(c);
       const main = el('button', { class: 'flex-1 min-w-0 text-left aicx-tap' });
-      const msgs = c.messages || [];
-      const snippet = (msgs.find((m) => m.role === 'user' && !m._synthetic && !m._tool) || {}).content || '';
-      // A remote conversation's transcript is on the server, so there is no
-      // message count to show for it.
-      const meta = AgentsMode.isRemote(c)
-        ? `Agents${c._remoteOnly ? ' · サーバー上の会話' : ''}`
-        : Cloud.isStub(c)
-          ? `${c.msgCount || 0} msg · クラウド`
-          : `${msgs.filter((m) => m.role !== 'system' && !m._synthetic && !m._tool).length} msg`;
       main.append(
-        el('div', { class: 'text-sm font-medium truncate' }, c.title || snippet.slice(0, 50) || '(無題)'),
-        el('div', { class: 'text-xs text-zinc-500 truncate' }, `${fmtDate(c.updatedAt || c.createdAt)} · ${meta}`)
+        el('div', { class: 'text-sm font-medium truncate' }, this.titleOf(c)),
+        el('div', { class: 'text-xs text-zinc-500 truncate' }, `${fmtDate(c.updatedAt || c.createdAt)} · ${this.metaOf(c)}`)
       );
       main.addEventListener('click', () => { this.close(); ChatPanel.open({ conversationId: c.id }); });
 
@@ -11770,6 +11788,270 @@ textarea { resize: none; }
       });
       row.append(badge, main, del);
       return row;
+    }
+  };
+
+  // =========================================================================
+  // 14.1 UI: Conversations of every domain (Settings → 会話履歴)
+  // =========================================================================
+  //
+  // One list of the conversations of every domain: this device's (every
+  // domain record — the settings panel loads them all), the storage
+  // Worker's (all hosts, newest first, a page at a time) and Agents
+  // sessions made elsewhere. Tapping one takes the tab to the page the
+  // conversation was started on (its pageUrl; the domain's top page when
+  // none was recorded) and opens it there: the jump is written to storage
+  // first, and the page that loads next in this tab takes it up at startup
+  // (boot).
+  const AllHistory = {
+    JUMP_KEY: 'historyJump',
+    // A jump no page took up within this long is dropped.
+    JUMP_WINDOW_MS: 60_000,
+    STALE_MS: 30_000,
+    PAGE: 100,
+    // The Worker's list as fetched so far: { user, items, next, at }.
+    _cloud: null,
+    _query: '',
+
+    // ---- list ----------------------------------------------------------------
+    cloudList() {
+      const c = this._cloud;
+      const user = Store.settings.cloudUser;
+      return c && Cloud.enabled() && user && c.user === user.id ? c : null;
+    },
+    cloudStale() {
+      const c = this.cloudList();
+      return !c || Date.now() - c.at > this.STALE_MS;
+    },
+    async fetchCloud({ more = false } = {}) {
+      const prev = more ? this.cloudList() : null;
+      const r = await Cloud.listAll(prev ? prev.next : undefined);
+      this._cloud = {
+        user: Store.settings.cloudUser && Store.settings.cloudUser.id,
+        items: prev ? prev.items.concat(r.items) : r.items,
+        next: r.next,
+        at: prev ? prev.at : Date.now()
+      };
+    },
+    tsOf(c) { return c.updatedAt || c.createdAt || 0; },
+    // { host, c, src: 'local' | 'remote' | 'cloud', meta? } for every
+    // conversation known, each once, newest first. This device's copy wins
+    // over the Worker's list entry.
+    entries() {
+      const out = new Map();
+      const add = (host, c, src, meta) => {
+        if (c && c.id && host && !out.has(c.id)) out.set(c.id, { host, c, src, meta });
+      };
+      for (const [host, d] of Object.entries(Store.domains)) {
+        for (const c of (d && d.conversations) || []) add(host, c, 'local');
+      }
+      const sids = new Set([...out.values()].map((e) => e.c.agent && e.c.agent.sessionId).filter(Boolean));
+      for (const [host, list] of RemoteHistory.all()) {
+        for (const c of list) if (!sids.has(c.agent && c.agent.sessionId)) add(host, c, 'remote');
+      }
+      const cloud = this.cloudList();
+      for (const m of cloud ? cloud.items : []) {
+        if (m) add(m.host, Object.assign(Cloud.stubOf(m), { _cloudOnly: true }), 'cloud', m);
+      }
+      return [...out.values()].sort((a, b) => this.tsOf(b.c) - this.tsOf(a.c));
+    },
+    visible() {
+      let list = this.entries();
+      // While the Worker has older conversations still to fetch, show only
+      // those newer than the oldest one fetched, so the list stays in order
+      // ("さらに表示" fetches the next page).
+      const cloud = this.cloudList();
+      if (cloud && cloud.next) list = list.filter((e) => this.tsOf(e.c) >= cloud.next);
+      const words = this._query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (words.length) {
+        list = list.filter((e) => {
+          const hay = [HistoryPanel.titleOf(e.c), e.host, e.c.pageTitle, e.c.pageUrl].filter(Boolean).join('\n').toLowerCase();
+          return words.every((w) => hay.includes(w));
+        });
+      }
+      return list;
+    },
+    // Where tapping the conversation goes: an http(s) URL, or '' when there
+    // is none to go to.
+    urlOf(e) {
+      const raw = e.c.pageUrl || (e.host && e.host !== 'unknown' ? `https://${e.host}/` : '');
+      try {
+        const u = new URL(raw);
+        return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
+      } catch { return ''; }
+    },
+
+    // ---- settings tab --------------------------------------------------------
+    section() {
+      const box = el('section', { class: 'space-y-3' });
+      box.append(Form.sectionTitle('すべてのドメインの会話'));
+      box.append(el('p', { class: 'text-xs text-zinc-500' }, '会話をタップすると、その会話を始めたページに移動して会話を開きます。ページの URL が記録されていない会話は、そのドメインのトップページに移動します。'));
+
+      let shown = this.PAGE;
+      let loading = false;
+      let error = '';
+      const search = Form.input(this._query, (v) => {
+        this._query = v;
+        shown = this.PAGE;
+        paint();
+      }, { type: 'search', placeholder: 'タイトル・ドメイン・URL で絞り込み', enterkeyhint: 'search', autocomplete: 'off' });
+      const statusText = el('div', { class: 'flex-1 text-[11px] text-zinc-500' });
+      const refreshBtn = el('button', { type: 'button', class: 'w-8 h-8 rounded-full text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center aicx-tap', 'aria-label': '再読み込み', title: '再読み込み' });
+      refreshBtn.appendChild(icon('refresh', 'w-4 h-4'));
+      refreshBtn.addEventListener('click', () => load({ force: true }));
+      const errorEl = el('p', { class: 'text-xs text-red-600' });
+      const list = el('div', { class: 'divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden' });
+      const moreBtn = Form.btn('さらに表示', () => {
+        const total = this.visible().length;
+        if (shown < total) { shown += this.PAGE; paint(); return; }
+        load({ more: true }).then(() => { shown += this.PAGE; paint(); });
+      }, 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 w-full');
+
+      const paint = () => {
+        const all = this.visible();
+        clear(list);
+        if (!all.length) {
+          const msg = loading ? '読み込み中…' : this._query.trim() ? '一致する会話はありません。' : 'まだ会話はありません。';
+          list.append(el('div', { class: 'p-8 text-center text-sm text-zinc-500' }, msg));
+        }
+        for (const e of all.slice(0, shown)) list.append(this.renderItem(e));
+        const cloud = this.cloudList();
+        statusText.textContent = `${all.length.toLocaleString()} 件${cloud && cloud.next ? ' (クラウドにさらに古い会話があります)' : ''}${loading ? ' · 読み込み中…' : ''}`;
+        errorEl.textContent = error;
+        errorEl.style.display = error ? '' : 'none';
+        moreBtn.style.display = !loading && (shown < all.length || (cloud && cloud.next)) ? '' : 'none';
+      };
+
+      // The Worker's list and the Agents sessions are fetched when stale (or
+      // on 再読み込み); this device's history is in memory already.
+      const load = async ({ force = false, more = false } = {}) => {
+        if (loading) return;
+        const jobs = [];
+        if (Cloud.enabled() && (force || more || this.cloudStale())) {
+          jobs.push(this.fetchCloud({ more }).then(() => { error = ''; }, (e) => {
+            console.warn('[aicx] could not list cloud conversations:', e);
+            error = `クラウドの会話を読み込めませんでした: ${(e && e.message) || e}`;
+          }));
+        }
+        if (!more && RemoteHistory.available() && (force || RemoteHistory.isStale())) jobs.push(RemoteHistory.refresh());
+        if (!jobs.length) return;
+        loading = true;
+        paint();
+        await Promise.all(jobs);
+        loading = false;
+        if (box.isConnected) paint();
+      };
+
+      box.append(search, el('div', { class: 'flex items-center gap-2' }, [statusText, refreshBtn]), errorEl, list, moreBtn);
+      paint();
+      load();
+      return box;
+    },
+    renderItem(e) {
+      const c = e.c;
+      const url = this.urlOf(e);
+      const row = el('button', {
+        type: 'button',
+        class: 'w-full flex items-center gap-3 p-3 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 aicx-tap',
+        title: url || ''
+      });
+      const where = c.pageUrl
+        ? (c.pageTitle || url.replace(/^https?:\/\//, ''))
+        : url ? 'ページの URL の記録なし (ドメインのトップに移動)' : '移動先のページがありません';
+      const main = el('div', { class: 'flex-1 min-w-0' });
+      main.append(
+        el('div', { class: 'text-sm font-medium truncate' }, HistoryPanel.titleOf(c)),
+        el('div', { class: 'text-xs text-zinc-500 truncate' }, `${e.host} · ${fmtDate(this.tsOf(c))} · ${HistoryPanel.metaOf(c)}`),
+        el('div', { class: 'text-[11px] text-zinc-400 truncate' }, where)
+      );
+      row.append(HistoryPanel.badge(c), main);
+      if (url) row.addEventListener('click', () => this.go(e).catch((err) => UI.toast(`移動できませんでした: ${(err && err.message) || err}`, 'error')));
+      else { row.disabled = true; row.style.opacity = '0.6'; }
+      return row;
+    },
+
+    // ---- jump ----------------------------------------------------------------
+    // What the page at the other end needs to find the conversation: Agents
+    // sessions made elsewhere are looked up again; anything else may have
+    // gone up to the storage Worker meanwhile (its domain record in storage
+    // then leaves it out), so it takes the conversation's list entry along.
+    hintOf(e) {
+      if (e.src === 'remote') return { remote: true };
+      if (e.meta) return { meta: e.meta };
+      if (AgentsMode.isRemote(e.c)) return {};
+      const c = e.c;
+      const msgCount = Cloud.isStub(c) ? (c.msgCount || 0)
+        : (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m._synthetic && !m._tool).length;
+      return {
+        meta: {
+          id: c.id, host: e.host, title: c.title || '', mode: c.mode || undefined,
+          pageUrl: c.pageUrl, pageTitle: c.pageTitle, createdAt: c.createdAt, updatedAt: c.updatedAt, msgCount
+        }
+      };
+    },
+    async go(e) {
+      const url = this.urlOf(e);
+      if (!url) return;
+      const hint = this.hintOf(e);
+      // Already on that page: open it here.
+      if (url.split('#')[0] === location.href.split('#')[0]) {
+        SettingsPanel.close();
+        await this.openHere(e.host, e.c.id, hint);
+        return;
+      }
+      const tab = await AutoMode.tab();
+      await KV.set(this.JUMP_KEY, Object.assign({ host: e.host, id: e.c.id, tab: tab.id, reliable: tab.reliable, at: now() }, hint));
+      // Let a history write in flight land before the page goes.
+      await Store._saving;
+      SettingsPanel.close();
+      location.assign(url);
+    },
+    // Opens a conversation of `host` in the chat on this page. False (with
+    // a toast) when it is nowhere to be found.
+    async openHere(host, id, hint = {}) {
+      await Store.ensureDomain(host);
+      const known = () => Store.getDomain(host).conversations.some((c) => c && c.id === id) || !!RemoteHistory.find(host, id);
+      if (!known()) {
+        if (hint.remote) {
+          if (RemoteHistory.available()) await RemoteHistory.refresh();
+        } else if (hint.meta && Cloud.enabled()) {
+          // Its transcript is fetched when the chat shows it.
+          Cloud.adopt(host, id, hint.meta);
+        }
+      }
+      if (!known()) {
+        UI.toast('会話が見つかりませんでした (削除された可能性があります)', 'error');
+        return false;
+      }
+      ChatPanel.open({ conversationId: id, host });
+      return true;
+    },
+    // Called at startup: opens the conversation a jump from the settings
+    // panel brought this tab here for. A single small read when there is
+    // none.
+    async boot() {
+      let rec;
+      try { rec = await KV.get(this.JUMP_KEY, null); } catch { return; }
+      if (!rec || typeof rec !== 'object') return;
+      if (!rec.id || !rec.host || now() - (rec.at || 0) > this.JUMP_WINDOW_MS) {
+        await KV.del(this.JUMP_KEY);
+        return;
+      }
+      // The jump's tab: by the manager's per-tab id when both pages have
+      // one (the page may have been redirected to another host). Otherwise
+      // a page of the conversation's host the user is looking at.
+      const tab = await AutoMode.tab();
+      const mine = rec.reliable && tab.reliable
+        ? rec.tab === tab.id
+        : rec.host === getDomain() && document.visibilityState !== 'hidden';
+      if (!mine) return;
+      await KV.del(this.JUMP_KEY);
+      // An automation run this tab took up has the chat already.
+      if (AutoMode.active || Runs._map.size) return;
+      await UI.ensureTailwindLoaded();
+      try { Page.primeRawDoc(); } catch {}
+      try { LazyLibs.load(); } catch {}
+      await this.openHere(rec.host, rec.id, rec);
     }
   };
 
@@ -11912,6 +12194,7 @@ textarea { resize: none; }
 
     TABS: [
       { id: 'general', label: '一般' },
+      { id: 'history', label: '会話履歴' },
       { id: 'prompts', label: 'プロンプト' },
       { id: 'domains', label: 'ドメイン' },
       { id: 'agents',  label: 'Agents API' },
@@ -11969,6 +12252,9 @@ textarea { resize: none; }
       switch (this.activeTab) {
         case 'general':
           body.append(this.sectionAPI(), this.sectionTheme(), this.sectionHistory(), this.sectionAbout());
+          break;
+        case 'history':
+          body.append(AllHistory.section());
           break;
         case 'prompts':
           body.append(this.sectionGlobalPrompt(), this.sectionUserscriptPrompt(), this.sectionAutoMode(), this.sectionPageExtract(), this.sectionGlobalTemplates());
@@ -13239,7 +13525,11 @@ textarea { resize: none; }
     // An automation run the previous page of this tab left going is taken
     // up here (one small read when there is none).
     AutoMode.init();
-    AutoMode.boot().catch((e) => console.warn('[aicx] automation resume failed:', e));
+    AutoMode.boot().catch((e) => console.warn('[aicx] automation resume failed:', e))
+      // A conversation picked in Settings → 会話履歴 on the previous page
+      // of this tab opens here (one small read when there is none).
+      .then(() => AllHistory.boot())
+      .catch((e) => console.warn('[aicx] could not open the conversation from history:', e));
     // Settings changed on another device, when the last sync is old. In the
     // background, after the page has settled: the page never waits on it.
     if (SettingsSync.enabled()) {
