@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.4.0
+// @version      3.5.0
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -4211,6 +4211,9 @@ textarea { resize: none; }
     LOAD_TIMEOUT_MS: 8000,
     // What a report keeps of each kind of finding.
     MAX_FINDINGS: 10,
+    // Height of the bar above the HTML (without a safe-area inset), for
+    // get_device_info's estimate while no viewer is open.
+    BAR_PX: 45,
     cur: null,
 
     // The probe that goes first in the document. It runs before the HTML's
@@ -4344,6 +4347,7 @@ textarea { resize: none; }
         style: { border: '0' }
       });
       frameBox.append(frame);
+      v.frame = frame;
 
       const hasScript = this.hasScript(html);
       let noticeHidden = false;
@@ -5023,6 +5027,7 @@ textarea { resize: none; }
         case 'output_userscript':           return 'UserScript を出力';
         case 'show_image':                  return `画像を表示: ${a.caption || a.path || a.url || ''}`;
         case 'show_html':                   return `HTML を表示: ${a.title || a.path || ''}`;
+        case 'get_device_info':             return '端末の情報を取得';
         default:                            return call.name;
       }
     },
@@ -6017,7 +6022,9 @@ textarea { resize: none; }
         let label;
         if (/^sandbox\./.test(fr.name || '')) label = `サンドボックス ${fr.name.slice(8)}: ${isErr ? `エラー (${r.error})` : '完了'}`;
         else if (isErr) label = `${fr.name}: ${r.error}`;
-        else if (fr.name === 'pick_element') {
+        else if (fr.name === 'get_device_info' && r.device && r.html_viewer) {
+          label = `端末: ${r.device.type} · ${r.device.os} · 表示領域 ${r.html_viewer.width}×${r.html_viewer.height}`;
+        } else if (fr.name === 'pick_element') {
           label = r.picked ? `選択された要素: ${r.selector}` : '要素の選択: (キャンセル)';
         } else if (fr.name === 'ask_user_choice') {
           label = r.answered
@@ -6553,6 +6560,25 @@ textarea { resize: none; }
 - 画像を見せると分かりやすいときは show_image でユーザーのチャット画面に表示できる。サンドボックスで作った画像 (グラフなど) は /mnt/session/outputs/ に保存してから path に、Web 上の画像は URL を url に渡す。
 - 操作できるグラフ・図解・表・計算ツール・小さなアプリなど、HTML で見せると分かりやすいときは、HTML を書いて show_html でユーザーのページの上に画面いっぱいに表示できる。`,
 
+    // How to write HTML for show_html (both kinds). Also summed up in the
+    // tool's description, which reaches sessions whose prompt could not be
+    // updated.
+    HTML_PROMPT: `## HTML を作るとき (show_html)
+- 1 ファイルで完結する HTML を書く。スタイルは Tailwind CSS で付ける。<head> で <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script> を読み込み、要素の class にユーティリティクラスを書く。独自の色やフォントは <style type="text/tailwindcss"> の @theme で定義する。Tailwind で表せない指定だけ通常の CSS で書く。
+- 画像は外部の URL を参照せず、Blob としてインラインで埋め込む。画像データを Base64 にして <img data-b64="(Base64)" data-type="image/png" alt="説明"> のように持たせ、次のようなスクリプトで Blob に変換して、URL.createObjectURL() の blob: URL を src に設定する:
+  <script>document.querySelectorAll('img[data-b64]').forEach((img) => { const b = Uint8Array.from(atob(img.dataset.b64), (c) => c.charCodeAt(0)); img.src = URL.createObjectURL(new Blob([b], { type: img.dataset.type })); });</script>
+  図やアイコンはインライン SVG でもよい。画像は表示する大きさに縮小・圧縮してから埋め込み、HTML 全体を 5 MB 以内に収める。
+- 画像を埋め込む HTML は、Base64 を手で書き写さずにサンドボックスでスクリプトを使ってファイルとして組み立て、/mnt/session/outputs/ に保存して show_html の path に渡す。
+- ユーザーの端末に合わせる。どの端末でチャットを開いているか分からないときは、HTML を作る前に get_device_info で確認する。
+- スマートフォン (get_device_info の device.type が phone) でチャットを開いているときは、スマホに最適化した HTML にする:
+  - 縦長の 1 カラムを基本にし、表示領域の幅 (html_viewer.width) で横スクロールが出ないようにする。広い表は横スクロールできる枠に入れるか、カード型に組み替える。グラフは幅いっぱいにし、縦に並べる。
+  - <meta name="viewport" content="width=device-width, initial-scale=1"> を入れる。
+  - ボタンなどタップする要素は 44px 四方以上にして、間隔を空ける。ホバーでしか見られない情報や操作は作らない。
+  - 本文の文字は 16px 程度以上にする。input / select / textarea は 16px 以上にする (iOS で入力時に画面が拡大されないように)。
+  - get_device_info の notes に注意書きがあれば従う。
+- タブレットやパソコンなら、画面の広さを活かした複数カラムのレイアウトにしてよい。
+- show_html の結果に scripts_blocked や blocked_by_csp があれば、ユーザーが開いているサイトのセキュリティ設定で CDN やスクリプトが止められている。その場合は Tailwind の CDN と Blob への変換が使えないので、通常の <style> で書き直し、画像は data: URI を img の src に直接書いて表示し直す。`,
+
     enabled() { return !!Store.settings.agentsEnabled; },
     // Plain chats run on the Agents API when the user switched it on and the
     // selected model can (a Claude model Managed Agents runs, and
@@ -6645,14 +6671,15 @@ textarea { resize: none; }
     systemPrompt() {
       const custom = Store.settings.userscriptSystemPrompt;
       const base = (custom && custom.trim()) || UserScriptMode.DEFAULT_SYSTEM_PROMPT;
-      return `${base}\n\n${this.SANDBOX_PROMPT}`;
+      return `${base}\n\n${this.SANDBOX_PROMPT}\n\n${this.HTML_PROMPT}`;
     },
 
     // Revision of the tools sessions run with. A session created with an
     // older set (conv.agent.toolsRev) is given the current one on its next
-    // turn (see run()). 2: the whole agent toolset for both kinds. 3:
-    // show_html.
-    TOOLS_REV: 3,
+    // turn (see run()), together with the current system prompt. 2: the
+    // whole agent toolset for both kinds. 3: show_html. 4: get_device_info
+    // and the HTML rules (HTML_PROMPT).
+    TOOLS_REV: 4,
 
     // The agent toolset with every tool it has at its default (bash, read,
     // write, edit, glob, grep, web_fetch, web_search). Under the `auto`
@@ -6667,7 +6694,7 @@ textarea { resize: none; }
       // no `eager_input_streaming`.
       const custom = Claude.convertTools(UserScriptMode.toolDeclarations())
         .map(({ eager_input_streaming, ...t }) => Object.assign({ type: 'custom' }, t));
-      return [this.toolset(), ...custom, this.imageTool(), this.htmlTool()];
+      return [this.toolset(), ...custom, this.imageTool(), this.htmlTool(), this.deviceTool()];
     },
 
     // show_image: puts an image in the user's chat — a file the agent saved
@@ -6700,7 +6727,7 @@ textarea { resize: none; }
         description: `HTML をユーザーが開いているページの上に画面いっぱいに表示する (チャットにも、開き直せるカードが残る)。グラフ・図解・表・計算ツール・小さなアプリなど、見たり操作したりできる形で示すと分かりやすいときに使う。
 - HTML は 1 ファイルで完結させ、CSS と JavaScript は HTML の中に書く。CDN のライブラリも読み込めるが、サイトのセキュリティ設定で止められることがある。
 - 表示は sandbox 化された iframe (opaque origin) で行う。ユーザーのページの DOM・Cookie・localStorage / sessionStorage にはアクセスできず、タブのページ遷移もできない。リンクと window.open は新しいタブで開く。
-- ユーザーは iPhone で見ていることが多い。<meta name="viewport" content="width=device-width, initial-scale=1"> を入れ、狭い画面でも崩れないレイアウトにする。
+- HTML の作り方はシステムプロンプトの「HTML を作るとき」に従う。要点: スタイルは Tailwind CSS (Play CDN の @tailwindcss/browser@4) で付ける。画像は外部 URL を参照せず、Base64 で埋め込んで Blob (URL.createObjectURL) にして表示する。端末が分からなければ get_device_info で確かめ、スマートフォンならスマホに最適化したレイアウト (縦 1 カラム・横スクロールなし・タップしやすい大きさ・文字 16px 以上) にする。
 - html に HTML を直接渡すか、サンドボックスで作った HTML ファイルを ${this.OUTPUTS_DIR} に保存してから path に渡す (どちらか一方だけ)。${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)} まで。
 - 結果には、表示後に検出したスクリプトのエラー (script_errors)、読み込めなかったファイル (failed_resources)、サイトのセキュリティ設定 (CSP) で止められたもの (blocked_by_csp / scripts_blocked) が含まれることがある。あれば直して表示し直すか、ユーザーに伝える。`,
         parameters: {
@@ -6716,10 +6743,21 @@ textarea { resize: none; }
       const { eager_input_streaming, ...tool } = Claude.convertTools([decl])[0];
       return Object.assign({ type: 'custom' }, tool);
     },
-    // A plain-chat session's tools: the agent toolset, show_image and
-    // show_html.
+    // get_device_info: what the user's device and browser are like, so the
+    // agent can fit HTML (or anything else) to them. Answered here, no input.
+    deviceTool() {
+      const decl = {
+        name: 'get_device_info',
+        description: 'ユーザーがこのチャットを開いている端末の情報を取得する: 端末の種類 (phone / tablet / desktop)・OS・ブラウザ・タッチ操作か・画面の大きさと向き・show_html の表示領域 (html_viewer) の大きさ・ダークモードの設定・言語・タイムゾーン。HTML を作る前など、端末に合わせる必要があるのに端末が分からないときに使う。notes に注意書きが入ることがある。',
+        parameters: { type: 'OBJECT', properties: {}, required: [] }
+      };
+      const { eager_input_streaming, ...tool } = Claude.convertTools([decl])[0];
+      return Object.assign({ type: 'custom' }, tool);
+    },
+    // A plain-chat session's tools: the agent toolset, show_image, show_html
+    // and get_device_info.
     chatTools() {
-      return [this.toolset(), this.imageTool(), this.htmlTool()];
+      return [this.toolset(), this.imageTool(), this.htmlTool(), this.deviceTool()];
     },
     // The tools a session of `kind` ('userscript' / 'chat') runs with.
     toolsOf(kind) {
@@ -6747,7 +6785,7 @@ textarea { resize: none; }
           keys: { id: 'agentsChatAgentId', version: 'agentsChatAgentVersion', hash: 'agentsChatAgentHash' },
           // Sessions always override the prompt with the domain's / global
           // one, so this only matters when an agent is used elsewhere.
-          system: () => `${DEFAULT_SETTINGS.globalSystemPrompt}\n\n${this.CHAT_PROMPT}`,
+          system: () => `${DEFAULT_SETTINGS.globalSystemPrompt}\n\n${this.CHAT_PROMPT}\n\n${this.HTML_PROMPT}`,
           tools: () => this.chatTools()
         };
       }
@@ -6793,7 +6831,7 @@ textarea { resize: none; }
     // The plain-chat system prompt for a page's domain.
     chatSystemPrompt(host) {
       const base = Store.resolveSystemPrompt(host) || DEFAULT_SETTINGS.globalSystemPrompt;
-      return `${base}\n\n${this.CHAT_PROMPT}`;
+      return `${base}\n\n${this.CHAT_PROMPT}\n\n${this.HTML_PROMPT}`;
     },
 
     // Resolves the agent new sessions run on: the one picked in Settings,
@@ -7176,6 +7214,85 @@ textarea { resize: none; }
       } catch (e) {
         return { error: (e && e.message) || String(e) };
       }
+    },
+
+    // ---- get_device_info ---------------------------------------------------
+    // The device and browser this chat is open in. The type is read from the
+    // user agent (iPadOS reports itself as a Mac, so a touch "Mac" is an
+    // iPad), falling back to a small coarse-pointer screen. The viewer size
+    // is the area the overlay actually covers (measured, since a page without
+    // a mobile viewport makes it wider than the screen), minus the viewer's
+    // bar.
+    deviceInfo() {
+      const ua = navigator.userAgent || '';
+      const mq = (q) => { try { return matchMedia(q).matches; } catch { return false; } };
+      const touch = (navigator.maxTouchPoints || 0) > 0;
+      const iPhone = /iPhone|iPod/.test(ua);
+      const iPad = /iPad/.test(ua) || (/Macintosh/.test(ua) && touch);
+      const android = /Android/.test(ua);
+      const os = iPhone ? 'iOS' : iPad ? 'iPadOS' : android ? 'Android'
+        : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'ChromeOS'
+        : /Macintosh|Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'unknown';
+      const browser = /EdgiOS|Edg\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome'
+        : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'unknown';
+      const sw = screen.width || 0;
+      const sh = screen.height || 0;
+      const landscape = mq('(orientation: landscape)');
+      const shortSide = Math.min(sw, sh) || Math.min(innerWidth, innerHeight);
+      const type = iPhone || (android && /Mobile/.test(ua)) ? 'phone'
+        : iPad || android ? 'tablet'
+        : touch && mq('(pointer: coarse)') && shortSide < 600 ? 'phone'
+        : touch && mq('(pointer: coarse)') && shortSide < 1100 ? 'tablet'
+        : 'desktop';
+
+      let area = null;
+      let measured = false;
+      const frame = HtmlViewer.cur && HtmlViewer.cur.frame;
+      if (frame) {
+        area = frame.getBoundingClientRect();
+        measured = true;
+      } else if (UI.hostEl) {
+        const r = UI.hostEl.getBoundingClientRect();
+        if (r.width && r.height) area = { width: r.width, height: r.height - HtmlViewer.BAR_PX };
+      }
+      if (!area) area = { width: innerWidth, height: innerHeight - HtmlViewer.BAR_PX };
+      const viewer = { width: Math.round(area.width), height: Math.round(area.height) };
+      if (!measured) viewer.estimated = true;
+
+      // iOS keeps screen.width / height in portrait; Android swaps them.
+      const screenW = landscape ? Math.max(sw, sh) : Math.min(sw, sh);
+      const notes = [];
+      if (type === 'phone' && screenW && viewer.width > screenW * 1.15) {
+        const pct = Math.round((screenW / viewer.width) * 100);
+        notes.push(`このページはスマートフォン向けの表示設定 (viewport) がないため、show_html の表示領域は CSS 上 ${viewer.width}px 幅だが、実際の画面 (約 ${screenW}px 幅) に約 ${pct}% に縮小して表示される。文字・ボタン・余白はその分大きくする。`);
+      }
+      const vv = window.visualViewport;
+      if (vv && vv.scale && Math.abs(vv.scale - 1) > 0.05 && !notes.length) {
+        notes.push(`ユーザーはページを拡大・縮小している (倍率 ${vv.scale.toFixed(2)})。`);
+      }
+      let timezone = '';
+      try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch {}
+      const out = {
+        device: {
+          type, os, browser, touch,
+          pointer: mq('(pointer: coarse)') ? 'coarse' : mq('(pointer: fine)') ? 'fine' : 'none',
+          hover: mq('(hover: hover)')
+        },
+        screen: {
+          width: screenW || sw, height: landscape ? Math.min(sw, sh) : Math.max(sw, sh),
+          device_pixel_ratio: Math.round((window.devicePixelRatio || 1) * 100) / 100,
+          orientation: landscape ? 'landscape' : 'portrait'
+        },
+        html_viewer: viewer,
+        prefers_color_scheme: mq('(prefers-color-scheme: dark)') ? 'dark' : 'light',
+        prefers_reduced_motion: mq('(prefers-reduced-motion: reduce)'),
+        language: navigator.language || '',
+        timezone,
+        fullscreen_api: HtmlViewer.canFullscreen(),
+        user_agent: ua.slice(0, 300)
+      };
+      if (notes.length) out.notes = notes;
+      return out;
     },
 
     // HTML files of the session loaded during this page view, by file id
@@ -7809,6 +7926,8 @@ textarea { resize: none; }
           response = problem
             ? { error: `ツール入力が不正です: ${problem}` }
             : await this.showHtml(call.args, { sid: t.sid });
+        } else if (call.name === 'get_device_info') {
+          try { response = this.deviceInfo(); } catch (e) { response = { error: (e && e.message) || String(e) }; }
         } else {
           const decl = UserScriptMode.toolDeclarations().find((d) => d.name === call.name);
           const schema = decl ? Claude.convertTools([decl])[0].input_schema : null;
@@ -8228,10 +8347,21 @@ textarea { resize: none; }
         // A session created with an older tool set gets the current one
         // (allowed while it is idle, which it is between turns). Best
         // effort: if the swap fails, this turn runs with the tools the
-        // session has and the next one tries again.
+        // session has and the next one tries again. The system prompt goes
+        // along (rules that come with the tools, such as HTML_PROMPT); if
+        // the API refuses it, the tools alone are updated, and their
+        // descriptions carry the gist of those rules.
         if ((st.toolsRev || 0) < this.TOOLS_REV) {
           try {
-            await AgentsAPI.updateSession(t.sid, { agent: { tools: this.toolsOf(kind) } });
+            const tools = this.toolsOf(kind);
+            const system = kind === 'chat' ? this.chatSystemPrompt(host) : this.systemPrompt();
+            try {
+              await AgentsAPI.updateSession(t.sid, { agent: { tools, system } });
+            } catch (e) {
+              if (e.status !== 400) throw e;
+              console.warn('[aicx] the session system prompt could not be updated; updating the tools only:', e);
+              await AgentsAPI.updateSession(t.sid, { agent: { tools } });
+            }
             st.toolsRev = this.TOOLS_REV;
             t.save();
           } catch (e) {
@@ -13401,6 +13531,7 @@ textarea { resize: none; }
       info.append(el('p', {}, '会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
       info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。サンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
       info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・コピー・保存できます。'));
+      info.append(el('p', {}, 'HTML は Tailwind CSS でスタイルを付け、画像は HTML の中に埋め込むよう指示しています。エージェントは必要に応じて端末の情報 (端末の種類・画面と表示領域の大きさ・ダークモードの設定・言語など) を取得し (get_device_info ツール)、スマートフォンならスマホ向けのレイアウトで HTML を作ります。端末の情報は Anthropic の API に送られます。'));
       box.append(info);
 
       if (!AgentsAPI.available()) {
