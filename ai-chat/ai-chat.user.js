@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.3.0
+// @version      3.4.0
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -3603,7 +3603,7 @@
   //    precompiled path above.
   // ------------------------------------------------------------------------
   /* @TAILWIND_CSS_START */
-  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-200:is(.dark *){--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:text-zinc-900:is(.dark *){--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
+  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.h-full{height:100%}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-0{min-height:0}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-200:is(.dark *){--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:text-zinc-900:is(.dark *){--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
   /* @TAILWIND_CSS_END */
 
   const BASE_CSS = `
@@ -3797,6 +3797,9 @@ textarea { resize: none; }
       upload:  '<path d="M12 21V9m0 0 4 4m-4-4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/>',
       warn:    '<path d="M12 3.5 22 20H2L12 3.5Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M12 10v4M12 17v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
       cursor:  '<path d="M5 3.5 18.5 10l-6 1.8L10 18 5 3.5Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M13 13l5.5 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+      expand:  '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+      shrink:  '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+      window:  '<rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M3 8.5h18M6.5 6.25h.01M9 6.25h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
     };
     const svg = el('span', { class: 'inline-flex items-center justify-center ' + cls });
     svg.innerHTML = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
@@ -4165,6 +4168,333 @@ textarea { resize: none; }
         ok.addEventListener('click', () => { close(); done({ ok: true, always }); });
         footer.append(cancel, ok);
       });
+    }
+  };
+
+  // =========================================================================
+  // 11.5 UI: HTML viewer (the show_html tool)
+  // =========================================================================
+  //
+  // Shows an HTML document the AI wrote over the whole page: a sandboxed
+  // iframe filling the viewport under a slim bar (reload / fullscreen /
+  // close). One viewer at a time; opening another replaces it.
+  //
+  // Isolation: `sandbox` WITHOUT allow-same-origin, so the document runs in
+  // an opaque origin. It can't reach the page's DOM, cookies or storage (nor
+  // this script's), and can't navigate the tab (no allow-top-navigation).
+  // It is loaded through `srcdoc`. The HTML is never opened on its own as a
+  // blob: URL: such a document would run with the page's origin.
+  //
+  // Page CSP: a srcdoc document inherits the page's Content-Security-Policy,
+  // so on sites with a strict one the HTML's scripts (or files from a CDN)
+  // can be blocked, and nothing this script can do changes that. A probe
+  // script put first in the document reports back over postMessage that
+  // scripts run, plus script errors, files that failed to load and CSP
+  // violations; the viewer tells the user when the CSP blocked something,
+  // and show_html hands everything to the agent so it can adapt the HTML.
+  //
+  // Fullscreen: iPhone Safari has no Fullscreen API for elements, so the
+  // viewer itself covers the viewport. Where the API exists (iPad, desktop)
+  // a button puts the viewer into real fullscreen. `allowfullscreen` lets
+  // the HTML request fullscreen for its own elements (a canvas game, a
+  // video) where the browser supports it.
+  const HtmlViewer = {
+    // Scripts, forms (without allow-forms a submit never even reaches the
+    // HTML's own handler), alert / confirm, links and window.open in a new
+    // tab (as a normal page), downloads, pointer lock (games).
+    SANDBOX: 'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock',
+    // After the document has loaded, how long errors are collected before
+    // settled() resolves (scripts that fail on their first tick or a
+    // DOMContentLoaded handler still report).
+    SETTLE_MS: 1500,
+    // settled() gives up waiting for the load after this long.
+    LOAD_TIMEOUT_MS: 8000,
+    // What a report keeps of each kind of finding.
+    MAX_FINDINGS: 10,
+    cur: null,
+
+    // The probe that goes first in the document. It runs before the HTML's
+    // own scripts, so their errors are caught; if the page's CSP blocks
+    // inline scripts it does not run at all, which is how that is detected.
+    probe(token) {
+      return `<script>(function(){var T=${JSON.stringify(token)};`
+        + 'function s(m){m.aicxHtml=T;try{parent.postMessage(m,"*")}catch(e){}}'
+        + 's({type:"alive"});'
+        + 'addEventListener("error",function(e){var t=e.target;'
+        + 'if(t&&t!==window&&t.tagName){s({type:"resource",tag:String(t.tagName).toLowerCase(),url:String(t.currentSrc||t.src||t.href||"").slice(0,300)});return}'
+        + 's({type:"error",message:String(e.message||"error").slice(0,300),line:e.lineno||0})},true);'
+        + 'addEventListener("unhandledrejection",function(e){var r=e.reason;s({type:"error",message:("Unhandled rejection: "+String((r&&r.message)||r)).slice(0,300)})});'
+        + 'document.addEventListener("securitypolicyviolation",function(e){s({type:"csp",directive:String(e.effectiveDirective||e.violatedDirective||""),url:String(e.blockedURI||"").slice(0,300)})})'
+        + '})();</script>';
+    },
+
+    // The srcdoc: the HTML with the probe first in <head>. Inserting it
+    // before a doctype would put the document in quirks mode, so it goes
+    // after <head>, <html> or the doctype, whichever comes first; a fragment
+    // is wrapped in a minimal document.
+    compose(html, token) {
+      const src = String(html || '');
+      const probe = this.probe(token);
+      const at = (re) => {
+        const m = src.match(re);
+        return m ? m.index + m[0].length : -1;
+      };
+      for (const re of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i, /<!doctype[^>]*>/i]) {
+        const i = at(re);
+        if (i >= 0) return src.slice(0, i) + probe + src.slice(i);
+      }
+      return '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        + `${probe}</head><body>${src}</body></html>`;
+    },
+
+    hasScript(html) { return /<script[\s>]/i.test(String(html || '')); },
+
+    // The document's own <title>, for a viewer or card opened without one.
+    titleOf(html) {
+      const m = String(html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      if (!m) return '';
+      return m[1].replace(/<[^>]*>/g, '')
+        .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' }[e]))
+        .replace(/\s+/g, ' ').trim().slice(0, 120);
+    },
+
+    byteLength(s) { return new Blob([String(s || '')]).size; },
+    formatBytes(n) {
+      n = Number(n) || 0;
+      if (n < 1024) return `${n} B`;
+      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / 1048576).toFixed(1)} MB`;
+    },
+
+    canFullscreen() {
+      const d = document;
+      return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled);
+    },
+    fullscreenElement() {
+      return document.fullscreenElement || document.webkitFullscreenElement || null;
+    },
+    exitFullscreen() {
+      const d = document;
+      if (!this.fullscreenElement()) return;
+      try {
+        const p = d.exitFullscreen ? d.exitFullscreen() : d.webkitExitFullscreen ? d.webkitExitFullscreen() : null;
+        if (p && p.catch) p.catch(() => {});
+      } catch {}
+    },
+
+    // Opens the viewer. Returns { settled(), close() }: settled() resolves,
+    // once the document has loaded and had SETTLE_MS to run (or the viewer
+    // was closed, or LOAD_TIMEOUT_MS passed), with what the probe reported.
+    async open({ html, title }) {
+      this.close();
+      await UI.ensureTailwindLoaded();
+      const name = String(title || '').trim() || this.titleOf(html) || 'HTML';
+      const token = uid() + uid();
+      const f = { loaded: false, alive: false, closed: false, errors: [], failed: [], csp: [] };
+      const v = { f, html, name };
+      this.cur = v;
+
+      let settle;
+      const settledP = new Promise((r) => { settle = r; });
+      let settleTimer = null;
+      const finish = () => { clearTimeout(settleTimer); settle(f); };
+      settleTimer = setTimeout(finish, this.LOAD_TIMEOUT_MS);
+
+      const wrap = el('div', {
+        class: 'fixed inset-0 aicx-panel aicx-enter-fade flex flex-col bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100',
+        style: { zIndex: 40 },
+        role: 'dialog',
+        'aria-label': name
+      });
+      // Keys typed on the bar must not reach the site's shortcuts (keys
+      // typed inside the HTML stay in its own document anyway).
+      for (const type of ['keydown', 'keyup', 'keypress']) wrap.addEventListener(type, (e) => e.stopPropagation());
+
+      const bar = el('div', {
+        class: 'shrink-0 flex items-center gap-1 pl-3 pr-1 py-1 border-b border-zinc-200 dark:border-zinc-800',
+        style: { paddingTop: 'max(0.25em, env(safe-area-inset-top, 0px))' }
+      });
+      bar.append(el('span', { class: 'shrink-0 text-indigo-600 dark:text-indigo-300' }, [icon('window', 'w-4 h-4')]));
+      bar.append(el('div', { class: 'flex-1 min-w-0 px-1 text-sm font-semibold truncate' }, name));
+      const barBtn = (iconName, label, onClick) => {
+        const b = el('button', {
+          class: 'w-9 h-9 shrink-0 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center aicx-tap text-zinc-600 dark:text-zinc-300',
+          type: 'button', 'aria-label': label, title: label
+        });
+        b.append(icon(iconName, 'w-5 h-5'));
+        b.addEventListener('click', onClick);
+        return b;
+      };
+
+      const notice = el('div', { class: 'hidden shrink-0 flex items-start gap-2 px-3 py-2 bg-amber-50 dark:bg-amber-900/30 text-[11px] text-amber-900 dark:text-amber-100 border-b border-amber-300 dark:border-amber-700' });
+      // The bar and the notice don't scroll; without this a drag on them
+      // scrolls the page underneath on iOS.
+      for (const n of [bar, notice]) n.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+      const frameBox = el('div', { class: 'relative flex-1 min-h-0 bg-white overflow-hidden' });
+      const frame = el('iframe', {
+        class: 'absolute inset-0 w-full h-full block',
+        sandbox: this.SANDBOX,
+        // Not also allow="fullscreen": with both, Chrome warns that `allow`
+        // overrides `allowfullscreen`; allowfullscreen alone works everywhere.
+        allowfullscreen: true,
+        referrerpolicy: 'no-referrer',
+        title: name,
+        style: { border: '0' }
+      });
+      frameBox.append(frame);
+
+      const hasScript = this.hasScript(html);
+      let noticeHidden = false;
+      // A message of the viewer's own (toasts sit under the viewer).
+      let ownNote = '';
+      const paintNotice = () => {
+        const lines = [];
+        if (ownNote) lines.push(ownNote);
+        if (f.loaded && !f.alive && hasScript) lines.push('このサイトのセキュリティ設定 (CSP) により、HTML 内のスクリプトが実行されていません。動きのある部分や操作できる部分は表示されないことがあります。');
+        if (f.csp.length) {
+          const what = [...new Set(f.csp.map((c) => {
+            if (!/^https?:/i.test(c.url)) return c.url || c.directive;
+            try { return new URL(c.url).host; } catch { return c.url; }
+          }))].filter(Boolean).slice(0, 4).join(', ');
+          lines.push(`このサイトのセキュリティ設定 (CSP) により、一部を読み込めませんでした${what ? ` (${what})` : ''}。`);
+        }
+        if (!lines.length || noticeHidden) { notice.classList.add('hidden'); return; }
+        clear(notice);
+        notice.append(el('span', { class: 'shrink-0 pt-0.5' }, [icon('warn', 'w-3.5 h-3.5')]));
+        notice.append(el('div', { class: 'flex-1 min-w-0 break-words whitespace-pre-wrap' }, lines.join('\n')));
+        const x = el('button', { class: 'shrink-0 w-5 h-5 flex items-center justify-center aicx-tap', type: 'button', 'aria-label': '閉じる' });
+        x.append(icon('close', 'w-3.5 h-3.5'));
+        x.addEventListener('click', () => { noticeHidden = true; notice.classList.add('hidden'); });
+        notice.append(x);
+        notice.classList.remove('hidden');
+      };
+
+      const keep = (list, item) => {
+        if (list.length >= this.MAX_FINDINGS) return;
+        const key = JSON.stringify(item);
+        if (!list.some((x) => JSON.stringify(x) === key)) list.push(item);
+      };
+      const onMessage = (e) => {
+        const d = e && e.data;
+        if (!d || typeof d !== 'object' || d.aicxHtml !== token) return;
+        const str = (x) => String(x == null ? '' : x).slice(0, 300);
+        switch (d.type) {
+          case 'alive': f.alive = true; break;
+          case 'error': keep(f.errors, d.line ? { message: str(d.message), line: Number(d.line) || 0 } : { message: str(d.message) }); break;
+          case 'resource': keep(f.failed, { tag: str(d.tag), url: str(d.url) }); break;
+          case 'csp': keep(f.csp, { directive: str(d.directive), url: str(d.url) }); paintNotice(); break;
+          default: break;
+        }
+      };
+      window.addEventListener('message', onMessage);
+
+      let loadedOnce = false;
+      frame.addEventListener('load', () => {
+        // A reload (or a link followed inside the frame) loads again; only
+        // the first load decides the report.
+        if (loadedOnce) return;
+        loadedOnce = true;
+        // The probe's message was posted while the document was parsed and
+        // normally arrives before `load`; the short wait covers the rare
+        // order where it doesn't.
+        setTimeout(() => {
+          f.loaded = true;
+          paintNotice();
+          clearTimeout(settleTimer);
+          settleTimer = setTimeout(finish, Math.max(0, this.SETTLE_MS - 300));
+        }, 300);
+      });
+
+      const load = () => { frame.srcdoc = this.compose(html, token); };
+
+      let fsBtn = null;
+      const paintFs = () => {
+        if (!fsBtn) return;
+        const on = this.fullscreenElement() === UI.hostEl || this.fullscreenElement() === wrap;
+        clear(fsBtn);
+        fsBtn.append(icon(on ? 'shrink' : 'expand', 'w-5 h-5'));
+        fsBtn.setAttribute('aria-label', on ? '全画面を終了' : '全画面');
+        fsBtn.title = on ? '全画面を終了' : '全画面';
+      };
+      const onFsChange = () => paintFs();
+      bar.append(barBtn('refresh', '再読み込み', () => load()));
+      if (this.canFullscreen()) {
+        const fsFailed = () => {
+          ownNote = 'このブラウザでは全画面表示にできませんでした。';
+          noticeHidden = false;
+          paintNotice();
+        };
+        fsBtn = barBtn('expand', '全画面', () => {
+          if (this.fullscreenElement()) { this.exitFullscreen(); return; }
+          const req = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+          try {
+            const p = req ? req.call(wrap) : null;
+            if (!req) fsFailed();
+            else if (p && p.catch) p.catch(fsFailed);
+          } catch { fsFailed(); }
+        });
+        bar.append(fsBtn);
+        document.addEventListener('fullscreenchange', onFsChange);
+        document.addEventListener('webkitfullscreenchange', onFsChange);
+      }
+      bar.append(barBtn('close', '閉じる', () => this.close()));
+
+      // Esc closes the viewer while the focus is on the page side (inside
+      // the HTML the key belongs to the document; in fullscreen the browser
+      // takes it to leave fullscreen first).
+      const onKey = (e) => {
+        if (e.key !== 'Escape' || this.cur !== v || this.fullscreenElement()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.close();
+      };
+      document.addEventListener('keydown', onKey, true);
+
+      v.close = () => {
+        f.closed = true;
+        window.removeEventListener('message', onMessage);
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('fullscreenchange', onFsChange);
+        document.removeEventListener('webkitfullscreenchange', onFsChange);
+        if (this.fullscreenElement()) this.exitFullscreen();
+        wrap.remove();
+        finish();
+      };
+
+      wrap.append(bar, notice, frameBox);
+      UI.root.appendChild(wrap);
+      load();
+      return { settled: () => settledP, close: () => { if (this.cur === v) this.close(); } };
+    },
+
+    close() {
+      const v = this.cur;
+      if (!v) return;
+      this.cur = null;
+      v.close();
+    },
+
+    // What show_html reports to the agent about a viewer's document.
+    report(f, html) {
+      const out = {};
+      if (!f.loaded) {
+        out.note = f.closed
+          ? 'ユーザーが読み込みの終わる前に表示を閉じた。'
+          : `${Math.round(this.LOAD_TIMEOUT_MS / 1000)} 秒以内に読み込みが終わらなかった (表示はされている)。`;
+      }
+      if (f.loaded && !f.alive && this.hasScript(html)) {
+        out.scripts_blocked = true;
+        out.note = 'ユーザーが開いているサイトのセキュリティ設定 (CSP) を HTML が引き継ぐため、HTML 内のスクリプトが実行されなかった。スクリプトなしで成り立つ形 (CSS / SVG で描いたグラフや表など) で表示し直すか、そのことをユーザーに伝える。';
+      }
+      if (f.errors.length) out.script_errors = f.errors.slice();
+      if (f.failed.length) out.failed_resources = f.failed.slice();
+      if (f.csp.length) {
+        out.blocked_by_csp = f.csp.slice();
+        if (!out.note) out.note = 'ユーザーが開いているサイトのセキュリティ設定 (CSP) により、一部の読み込みや実行が止められた。外部ファイル (CDN) に頼らず、HTML の中に書く形で表示し直せないか検討する。';
+      }
+      return out;
     }
   };
 
@@ -4692,6 +5022,7 @@ textarea { resize: none; }
         case 'request_existing_userscript': return '既存 UserScript の入力を要求';
         case 'output_userscript':           return 'UserScript を出力';
         case 'show_image':                  return `画像を表示: ${a.caption || a.path || a.url || ''}`;
+        case 'show_html':                   return `HTML を表示: ${a.title || a.path || ''}`;
         default:                            return call.name;
       }
     },
@@ -5627,6 +5958,14 @@ textarea { resize: none; }
           frag.appendChild(this.renderInstallCard(call.args || {}));
           continue;
         }
+        // show_html with inline HTML: the card is built from the call (the
+        // result never repeats the HTML). A sandbox file's card comes with
+        // the result, which carries its file id.
+        const ca = call.args || {};
+        if (call.name === 'show_html' && typeof ca.html === 'string' && ca.html.trim() && !ca.path) {
+          frag.appendChild(AgentsMode.renderHtmlCard({ html: ca.html, title: ca.title }));
+          continue;
+        }
         let detail;
         try { detail = JSON.stringify(call.args || {}, null, 2); } catch { detail = String(call.args); }
         frag.appendChild(this.renderActivityPill({
@@ -5651,6 +5990,23 @@ textarea { resize: none; }
         // show_image's result is the image itself.
         if (fr.name === 'show_image' && fr.response && fr.response.shown) {
           frag.appendChild(AgentsMode.renderImage(fr.response));
+          continue;
+        }
+        // show_html: a sandbox file's card (inline HTML has its card with the
+        // call), then what the viewer found, if anything.
+        if (fr.name === 'show_html' && fr.response && fr.response.shown) {
+          const r = fr.response;
+          if (r.file_id) frag.appendChild(AgentsMode.renderHtmlCard({ file_id: r.file_id, path: r.path, title: r.title, bytes: r.bytes }));
+          const issues = [];
+          if (r.scripts_blocked) issues.push('スクリプトがサイトの設定で止められました');
+          else if (r.blocked_by_csp) issues.push(`サイトの設定で止められたもの ${r.blocked_by_csp.length} 件`);
+          if (r.script_errors) issues.push(`スクリプトのエラー ${r.script_errors.length} 件`);
+          if (r.failed_resources) issues.push(`読み込めなかったファイル ${r.failed_resources.length} 件`);
+          if (issues.length) {
+            let detail;
+            try { detail = JSON.stringify(r, null, 2); } catch { detail = String(r); }
+            frag.appendChild(this.renderActivityPill({ iconName: 'warn', label: `↳ show_html: ${issues.join(' / ')}`, detail }));
+          }
           continue;
         }
         const r = fr.response || {};
@@ -6174,6 +6530,7 @@ textarea { resize: none; }
 - ログインが必要なページや、サンドボックスから見え方が異なるページ (ボット対策・地域差など) は、run_snippet でユーザーのブラウザ上の挙動を確認する。
 - 確認が済んだら output_userscript でスクリプトを提出する。チャット本文にスクリプト全文を貼らない。
 - 画像 (動作確認のスクリーンショットなど) をユーザーに見せると分かりやすいときは、/mnt/session/outputs/ に保存してから show_image にそのパスを渡す。画像はユーザーのチャット画面に表示される。
+- 確認結果のレポートなど、HTML で見せると分かりやすいものは show_html でユーザーのページの上に表示できる。
 - 確認できなかった点があれば、最後の説明で正直に伝える。`,
     // Sandbox tool output kept in the transcript (the agent sees all of it).
     RESULT_KEEP_CHARS: 4000,
@@ -6181,6 +6538,7 @@ textarea { resize: none; }
     // reads images from here through the Files API).
     OUTPUTS_DIR: '/mnt/session/outputs/',
     IMAGE_MAX_BYTES: 10 * 1024 * 1024,
+    HTML_MAX_BYTES: 5 * 1024 * 1024,
     // How long to wait for the session to settle after the user pressed stop.
     INTERRUPT_GRACE_MS: 20000,
     // How often a run watching another tab checks whether that tab is gone
@@ -6192,7 +6550,8 @@ textarea { resize: none; }
 - ユーザーメッセージの前に、ページの内容・ページで選択しているテキスト・添付ファイルが [見出し] 付きのブロックとして付くことがある。最後のブロックがユーザーの入力したメッセージ。
 - Web 検索 (web_search) と URL の取得 (web_fetch) を使える。最新の情報や、共有されたページの内容だけでは分からないことを調べるときに使う。
 - Anthropic のクラウド上のサンドボックス (Ubuntu / Node.js / Python) で bash とファイル操作 (read / write / edit / glob / grep) も使える。計算、データの集計・変換、コードの実行や確認に使う。サンドボックスはユーザーのブラウザとは別のマシンで、ユーザーのログイン状態や Cookie は無く、ユーザーのタブも操作できない。
-- 画像を見せると分かりやすいときは show_image でユーザーのチャット画面に表示できる。サンドボックスで作った画像 (グラフなど) は /mnt/session/outputs/ に保存してから path に、Web 上の画像は URL を url に渡す。`,
+- 画像を見せると分かりやすいときは show_image でユーザーのチャット画面に表示できる。サンドボックスで作った画像 (グラフなど) は /mnt/session/outputs/ に保存してから path に、Web 上の画像は URL を url に渡す。
+- 操作できるグラフ・図解・表・計算ツール・小さなアプリなど、HTML で見せると分かりやすいときは、HTML を書いて show_html でユーザーのページの上に画面いっぱいに表示できる。`,
 
     enabled() { return !!Store.settings.agentsEnabled; },
     // Plain chats run on the Agents API when the user switched it on and the
@@ -6291,8 +6650,9 @@ textarea { resize: none; }
 
     // Revision of the tools sessions run with. A session created with an
     // older set (conv.agent.toolsRev) is given the current one on its next
-    // turn (see run()). 2: the whole agent toolset for both kinds.
-    TOOLS_REV: 2,
+    // turn (see run()). 2: the whole agent toolset for both kinds. 3:
+    // show_html.
+    TOOLS_REV: 3,
 
     // The agent toolset with every tool it has at its default (bash, read,
     // write, edit, glob, grep, web_fetch, web_search). Under the `auto`
@@ -6307,7 +6667,7 @@ textarea { resize: none; }
       // no `eager_input_streaming`.
       const custom = Claude.convertTools(UserScriptMode.toolDeclarations())
         .map(({ eager_input_streaming, ...t }) => Object.assign({ type: 'custom' }, t));
-      return [this.toolset(), ...custom, this.imageTool()];
+      return [this.toolset(), ...custom, this.imageTool(), this.htmlTool()];
     },
 
     // show_image: puts an image in the user's chat — a file the agent saved
@@ -6330,9 +6690,36 @@ textarea { resize: none; }
       const { eager_input_streaming, ...tool } = Claude.convertTools([decl])[0];
       return Object.assign({ type: 'custom' }, tool);
     },
-    // A plain-chat session's tools: the agent toolset and show_image.
+    // show_html: shows an HTML document over the user's page in a sandboxed
+    // iframe (HtmlViewer) — written inline, or a file the agent saved under
+    // OUTPUTS_DIR.
+    htmlTool() {
+      const S = (description) => ({ type: 'STRING', description });
+      const decl = {
+        name: 'show_html',
+        description: `HTML をユーザーが開いているページの上に画面いっぱいに表示する (チャットにも、開き直せるカードが残る)。グラフ・図解・表・計算ツール・小さなアプリなど、見たり操作したりできる形で示すと分かりやすいときに使う。
+- HTML は 1 ファイルで完結させ、CSS と JavaScript は HTML の中に書く。CDN のライブラリも読み込めるが、サイトのセキュリティ設定で止められることがある。
+- 表示は sandbox 化された iframe (opaque origin) で行う。ユーザーのページの DOM・Cookie・localStorage / sessionStorage にはアクセスできず、タブのページ遷移もできない。リンクと window.open は新しいタブで開く。
+- ユーザーは iPhone で見ていることが多い。<meta name="viewport" content="width=device-width, initial-scale=1"> を入れ、狭い画面でも崩れないレイアウトにする。
+- html に HTML を直接渡すか、サンドボックスで作った HTML ファイルを ${this.OUTPUTS_DIR} に保存してから path に渡す (どちらか一方だけ)。${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)} まで。
+- 結果には、表示後に検出したスクリプトのエラー (script_errors)、読み込めなかったファイル (failed_resources)、サイトのセキュリティ設定 (CSP) で止められたもの (blocked_by_csp / scripts_blocked) が含まれることがある。あれば直して表示し直すか、ユーザーに伝える。`,
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            html: S('表示する HTML。<!DOCTYPE html> から始まる完全なドキュメントにする (断片なら body に入れて表示する)。'),
+            path: S(`サンドボックスに保存した HTML ファイルのパス。${this.OUTPUTS_DIR} 以下であること (例: ${this.OUTPUTS_DIR}report.html)。同じ名前で上書きすると前のファイルが表示されることがあるので、毎回別のファイル名にする。`),
+            title: S('表示の上部とチャットのカードに出す短いタイトル。省略すると HTML の <title>。')
+          },
+          required: []
+        }
+      };
+      const { eager_input_streaming, ...tool } = Claude.convertTools([decl])[0];
+      return Object.assign({ type: 'custom' }, tool);
+    },
+    // A plain-chat session's tools: the agent toolset, show_image and
+    // show_html.
     chatTools() {
-      return [this.toolset(), this.imageTool()];
+      return [this.toolset(), this.imageTool(), this.htmlTool()];
     },
     // The tools a session of `kind` ('userscript' / 'chat') runs with.
     toolsOf(kind) {
@@ -6751,6 +7138,117 @@ textarea { resize: none; }
       status('画像を読み込み中…');
       this.loadImage(ref).then(paint, (e) => status(`画像を読み込めませんでした: ${(e && e.message) || e}`));
       return fig;
+    },
+
+    // ---- show_html --------------------------------------------------------
+    // Runs a show_html call: gets the HTML (inline, or a file the agent saved
+    // in its sandbox), opens it over the page (HtmlViewer) and, once it has
+    // loaded and run for a moment, reports what the viewer saw: scripts the
+    // page's CSP blocked, script errors, files that failed to load. The
+    // response never repeats the HTML: the chat's card for inline HTML is
+    // built from the call (renderCalls), for a file from the response.
+    async showHtml(args, { sid }) {
+      const title = String(args.title || '').trim().slice(0, 120) || undefined;
+      try {
+        if (args.html && args.path) return { error: 'html と path はどちらか一方だけ指定してください。' };
+        let html;
+        let out;
+        if (args.html) {
+          html = String(args.html);
+          out = { shown: true, title, bytes: HtmlViewer.byteLength(html) };
+        } else if (args.path) {
+          const rel = this.outputsRel(args.path);
+          if (!rel) return { error: `HTML ファイルは ${this.OUTPUTS_DIR} 以下に保存して、そのパスを指定してください (例: ${this.OUTPUTS_DIR}report.html)。` };
+          if (!/\.html?$/i.test(rel)) return { error: '表示できるのは .html / .htm のファイルです。' };
+          const file = await this.findOutputFile(sid, rel);
+          if (!file) return { error: `${this.OUTPUTS_DIR}${rel} が見つかりませんでした。ファイルを保存したか確認してください。` };
+          const doc = await this.loadHtml(file.id);
+          html = doc.html;
+          out = { shown: true, title, path: this.OUTPUTS_DIR + rel, file_id: file.id, bytes: doc.bytes };
+        } else {
+          return { error: 'html (HTML の本文) か path (サンドボックスの HTML ファイル) を指定してください。' };
+        }
+        if (!html.trim()) return { error: 'HTML が空です。' };
+        if (out.bytes > this.HTML_MAX_BYTES) return { error: `HTML が大きすぎます (${HtmlViewer.formatBytes(out.bytes)}。上限は ${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)})。` };
+        const view = await HtmlViewer.open({ html, title });
+        const found = await view.settled();
+        return Object.assign(out, HtmlViewer.report(found, html));
+      } catch (e) {
+        return { error: (e && e.message) || String(e) };
+      }
+    },
+
+    // HTML files of the session loaded during this page view, by file id
+    // (promises). Nothing is written to storage.
+    _htmls: new Map(),
+    loadHtml(fileId) {
+      let p = this._htmls.get(fileId);
+      if (!p) {
+        p = (async () => {
+          const buf = await AgentsAPI.downloadFile(fileId);
+          if (!buf || !buf.byteLength) throw new Error('HTML ファイルの中身を受け取れませんでした。');
+          if (buf.byteLength > this.HTML_MAX_BYTES) throw new Error(`HTML が大きすぎます (${HtmlViewer.formatBytes(buf.byteLength)}。上限は ${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)})。`);
+          return { html: new TextDecoder('utf-8').decode(buf), bytes: buf.byteLength };
+        })();
+        p.catch(() => { if (this._htmls.get(fileId) === p) this._htmls.delete(fileId); });
+        this._htmls.set(fileId, p);
+        while (this._htmls.size > 10) this._htmls.delete(this._htmls.keys().next().value);
+      }
+      return p;
+    },
+
+    // The chat's card for a show_html call: its title and size, and buttons
+    // to show it again over the page, copy the source or save it as a file.
+    // `src` is { html, title } (inline HTML, from the call) or { file_id,
+    // path, title, bytes } (a sandbox file, from the result).
+    renderHtmlCard(src) {
+      const inline = typeof src.html === 'string';
+      const fileName = src.path ? String(src.path).split('/').pop() : '';
+      const name = String(src.title || '').trim() || (inline ? HtmlViewer.titleOf(src.html) : '') || fileName || 'HTML';
+      const bytes = inline ? HtmlViewer.byteLength(src.html) : Number(src.bytes) || 0;
+      const getHtml = async () => (inline ? src.html : (await this.loadHtml(src.file_id)).html);
+
+      const card = el('div', { class: 'w-full my-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30 overflow-hidden' });
+      const head = el('div', { class: 'flex items-start gap-2 p-3' });
+      head.append(el('span', { class: 'shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-300' }, [icon('window', 'w-5 h-5')]));
+      const text = el('div', { class: 'flex-1 min-w-0' });
+      text.append(el('div', { class: 'text-sm font-semibold text-zinc-900 dark:text-zinc-100 break-words' }, name));
+      const facts = ['HTML'];
+      if (fileName) facts.push(fileName);
+      if (bytes) facts.push(HtmlViewer.formatBytes(bytes));
+      text.append(el('div', { class: 'text-[10px] text-zinc-500 dark:text-zinc-400 mt-1 break-all font-mono' }, facts.join(' · ')));
+      head.append(text);
+      card.append(head);
+
+      const row = el('div', { class: 'flex flex-wrap gap-2 px-3 pb-3' });
+      const fail = (e) => UI.toast(`HTML を読み込めませんでした: ${(e && e.message) || e}`, 'error');
+      const show = el('button', { class: 'px-3 py-2 rounded-lg text-xs font-medium bg-indigo-600 text-white aicx-tap inline-flex items-center gap-1', type: 'button' });
+      show.append(icon('expand', 'w-3.5 h-3.5'), el('span', {}, '表示'));
+      show.addEventListener('click', async () => {
+        try { await HtmlViewer.open({ html: await getHtml(), title: src.title }); } catch (e) { fail(e); }
+      });
+      const second = 'px-3 py-2 rounded-lg text-xs bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 aicx-tap inline-flex items-center gap-1';
+      const copy = el('button', { class: second, type: 'button' });
+      copy.append(icon('copy', 'w-3.5 h-3.5'), el('span', {}, 'コピー'));
+      copy.addEventListener('click', async () => {
+        try {
+          const ok = await copyToClipboard(await getHtml());
+          UI.toast(ok ? 'HTML をコピーしました' : 'コピーできませんでした', ok ? 'success' : 'error');
+        } catch (e) { fail(e); }
+      });
+      // Saved as a download (Files on iOS); never opened as a page in a new
+      // tab, where it would run with this site's origin.
+      const save = el('button', { class: second, type: 'button' });
+      save.append(icon('download', 'w-3.5 h-3.5'), el('span', {}, '保存'));
+      save.addEventListener('click', async () => {
+        try {
+          const base = (fileName || name).replace(/\.html?$/i, '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || 'page';
+          UserScriptMode.downloadScript(`${base}.html`, await getHtml());
+        } catch (e) { fail(e); }
+      });
+      row.append(show, copy, save);
+      card.append(row);
+      return card;
     },
 
     // Processed-at timestamps carry up to nanoseconds; compare them as
@@ -7306,6 +7804,11 @@ textarea { resize: none; }
           response = problem
             ? { error: `ツール入力が不正です: ${problem}` }
             : await this.showImage(call.args, { sid: t.sid });
+        } else if (call.name === 'show_html') {
+          const problem = Claude.validateInput(this.htmlTool().input_schema, call.args);
+          response = problem
+            ? { error: `ツール入力が不正です: ${problem}` }
+            : await this.showHtml(call.args, { sid: t.sid });
         } else {
           const decl = UserScriptMode.toolDeclarations().find((d) => d.name === call.name);
           const schema = decl ? Claude.convertTools([decl])[0].input_schema : null;
@@ -12897,6 +13400,7 @@ textarea { resize: none; }
       info.append(el('p', {}, '「一般」タブの Claude API キーを使います。料金はトークン代と、エージェントが動いている間のサンドボックス稼働料金 ($0.08/時間) です。待機中は稼働料金はかかりません。'));
       info.append(el('p', {}, '会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
       info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。サンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
+      info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・コピー・保存できます。'));
       box.append(info);
 
       if (!AgentsAPI.available()) {
