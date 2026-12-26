@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.5.0
+// @version      3.6.0
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -400,6 +400,9 @@
     agentsAgentVersion: 0,
     agentsAgentHash: '',
     agentsEnvironmentId: '',
+    // Hash of the environment definition agentsEnvironmentId was last checked
+    // against. Empty means "check it against this script next time".
+    agentsEnvironmentHash: '',
     // The same for the agent plain Claude chats run on (see AgentsMode
     // profiles). The environment is shared by both kinds.
     agentsChatAgentId: '',
@@ -2232,6 +2235,10 @@
 
     createEnvironment(body) { return this.request('POST', '/environments', body); },
     listEnvironments(signal) { return this.listAll('/environments', signal); },
+    getEnvironment(id) { return this.request('GET', `/environments/${encodeURIComponent(id)}`); },
+    // Applies to sandboxes started from now on; existing sessions keep the
+    // configuration they were created with. Omitted fields are preserved.
+    updateEnvironment(id, body) { return this.request('POST', `/environments/${encodeURIComponent(id)}`, body); },
     createAgent(body) { return this.request('POST', '/agents', body); },
     getAgent(id) { return this.request('GET', `/agents/${encodeURIComponent(id)}`); },
     listAgents(signal) { return this.listAll('/agents', signal); },
@@ -6532,7 +6539,7 @@ textarea { resize: none; }
 - Web 検索 (web_search) と URL の取得 (web_fetch) も使える。ライブラリや API の仕様、サイトの公開情報を調べるときに使う。
 - ユーザーが開いているページの調査には、カスタムツール (get_page_info / query_selector / get_page_html / fetch_resource / run_snippet / pick_element / ask_user_choice / request_existing_userscript) を使う。サンドボックスや web_fetch からユーザーのタブは操作できず、ユーザーと同じ見え方になるとも限らない。
 - 各ユーザーメッセージの先頭に、送信時点でユーザーが開いているページの URL・タイトル・推奨 @match が付いている。
-- 作成したスクリプトは /workspace に保存し、\`node --check\` で構文を確認する。
+- 作成したスクリプトは /workspace に保存し、\`node --check\` で構文を確認する。ESLint と eslint-plugin-userscripts で、未定義の変数やメタデータの誤りも確認できる。
 - Playwright (Node) と Chromium が入っている。グローバルにインストールされているので \`NODE_PATH=$(npm root -g) node test.js\` のように実行する。公開ページはサンドボックスの Chromium で開いてスクリプトを注入し、動作を確認する。GM_* API を使うスクリプトは簡単なスタブを用意して確認する。
 - ログインが必要なページや、サンドボックスから見え方が異なるページ (ボット対策・地域差など) は、run_snippet でユーザーのブラウザ上の挙動を確認する。
 - 確認が済んだら output_userscript でスクリプトを提出する。チャット本文にスクリプト全文を貼らない。
@@ -6560,6 +6567,41 @@ textarea { resize: none; }
 - 画像を見せると分かりやすいときは show_image でユーザーのチャット画面に表示できる。サンドボックスで作った画像 (グラフなど) は /mnt/session/outputs/ に保存してから path に、Web 上の画像は URL を url に渡す。
 - 操作できるグラフ・図解・表・計算ツール・小さなアプリなど、HTML で見せると分かりやすいときは、HTML を書いて show_html でユーザーのページの上に画面いっぱいに表示できる。`,
 
+    // Installed into the sandbox on top of what Anthropic's image already has
+    // (Node.js 22, Python 3, curl, git, jq, ffmpeg, ImageMagick, Playwright +
+    // Chromium, …; see the "Cloud sandbox reference" in the Claude docs).
+    // They are installed every time a sandbox starts, so only what UserScript
+    // and HTML work really uses goes here. Not to be added: anything the image
+    // has — least of all nodejs from apt (an older version) or playwright
+    // (another version looks for a browser build that is not there). npm
+    // packages are installed globally.
+    ENV_PACKAGES: {
+      // Without a CJK font, Japanese text in Chromium screenshots and in
+      // images drawn in the sandbox can come out as empty boxes.
+      apt: ['fonts-noto-cjk', 'fonts-noto-color-emoji'],
+      npm: [
+        // Checking and bundling scripts.
+        'esbuild', 'typescript', 'eslint', 'eslint-plugin-userscripts', 'jsdom',
+        // The same Tailwind major as the Play CDN tag in HTML_PROMPT.
+        'tailwindcss@4.3.5', '@tailwindcss/cli@4.3.5',
+        // Drawing: WebGL, scales / layouts, Canvas charts.
+        'three', 'd3', 'echarts'
+      ],
+      // brotli lets fonttools write WOFF2 (subsetting a font to embed it).
+      pip: ['beautifulsoup4', 'lxml', 'requests', 'fonttools', 'brotli']
+    },
+
+    // What the sandbox has (both kinds), written from ENV_PACKAGES.
+    envPrompt() {
+      const names = (list) => list.map((x) => x.replace(/(.)@.*$/, '$1')).join(' / ');
+      const { npm, pip } = this.ENV_PACKAGES;
+      return `## サンドボックスで使えるもの
+- 最初から入っているもの: Node.js 22 (npm) / Python 3 (pip・NumPy・pandas・Matplotlib・Pillow) / curl / wget / git / jq / ripgrep / ffmpeg / ImageMagick / Playwright + Chromium。
+- 追加で入れてあるもの: npm (グローバル) の ${names(npm)}、pip の ${names(pip)}、日本語と絵文字のフォント (Noto CJK / Noto Color Emoji)。
+- グローバルの npm パッケージを require・バンドルするときは \`export NODE_PATH=$(npm root -g)\` を先に実行する。NODE_PATH は ES モジュールの import には効かないので、Node で直接動かすスクリプトは CommonJS (.cjs) で書く。
+- 環境によっては追加分が入っていないことがある。見つからなければ npm や pip で入れて使う。Playwright は入れ直さない (ブラウザのバージョンが合わなくなる)。`;
+    },
+
     // How to write HTML for show_html (both kinds). Also summed up in the
     // tool's description, which reaches sessions whose prompt could not be
     // updated.
@@ -6567,7 +6609,26 @@ textarea { resize: none; }
 - 1 ファイルで完結する HTML を書く。スタイルは Tailwind CSS で付ける。<head> で <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script> を読み込み、要素の class にユーティリティクラスを書く。独自の色やフォントは <style type="text/tailwindcss"> の @theme で定義する。Tailwind で表せない指定だけ通常の CSS で書く。
 - 画像は外部の URL を参照せず、Blob としてインラインで埋め込む。画像データを Base64 にして <img data-b64="(Base64)" data-type="image/png" alt="説明"> のように持たせ、次のようなスクリプトで Blob に変換して、URL.createObjectURL() の blob: URL を src に設定する:
   <script>document.querySelectorAll('img[data-b64]').forEach((img) => { const b = Uint8Array.from(atob(img.dataset.b64), (c) => c.charCodeAt(0)); img.src = URL.createObjectURL(new Blob([b], { type: img.dataset.type })); });</script>
-  図やアイコンはインライン SVG でもよい。画像は表示する大きさに縮小・圧縮してから埋め込み、HTML 全体を 5 MB 以内に収める。
+  アイコンなどの小さな図形はインライン SVG でもよい。画像は表示する大きさに縮小・圧縮してから埋め込み、HTML 全体を 5 MB 以内に収める。
+- 図 (グラフ・図解・概念図・フロー・地図・シミュレーションなど) は Canvas か WebGL で描き、美しさと高いパフォーマンスを必ず両立させる。そのまま資料に載せられる見た目で、スマートフォンでもなめらかに動くように仕上げる。箱と矢印を並べただけの図や、ライブラリの初期設定のままのグラフで済ませない。重くなるときは、見た目を粗末にするのではなく、描き方を軽くする。
+  - 使い分け: 平面の図・グラフ・フローは Canvas 2D (直接描くか ECharts など)。立体・大量の点・光や質感・なめらかな動きが伝わりやすさにつながるものは WebGL (three.js やシェーダー)。立体にする意味のないグラフを 3D にしない。
+  - 見た目: 描く前に、いちばん伝えたいことと視線の順番を決める。配色は意味に対応させた少数の色に絞り、余白・線の太さ・文字の大きさで強弱を付ける。グラデーション・影・光は奥行きや強調のために控えめに使う。ラベルは対象のすぐそばに置き、重なりやはみ出しをなくす。
+  - 描画の品質: Canvas の解像度を devicePixelRatio (上限 2 程度) に合わせ、大きさが変わったら (ResizeObserver) 描き直す。日本語の文字は OS のフォント (system-ui, sans-serif) で描くか、HTML の要素を重ねる。
+  - 動き: 理解を助けるときだけ付ける。prefers-reduced-motion なら動かさない。
+  - パフォーマンスの目標: 動く図と操作中の図は 60 fps を保つ (1 フレームのスクリプト処理は 8 ms 以内が目安)。最初の表示を待たせず、ページの操作を止めない。
+  - 必要なときだけ描く: 動かない図は 1 回描いて終わりにし、操作・データ・大きさが変わったときだけ描き直す。動かすときは requestAnimationFrame を使い、document.hidden の間と画面の外にある間 (IntersectionObserver) は止める。ポインターの処理は 1 フレームに 1 回にまとめる。
+  - Canvas 2D を軽くする: 背景・軸・ラベルなど動かない部分は別の Canvas に描いておいて重ねる。同じ色や太さの線は 1 つのパスにまとめる。shadowBlur や filter は毎フレーム使わず、光や影は描いておいた画像を使い回す。
+  - WebGL を軽くする: 同じ形は InstancedMesh、大量の点は 1 つの BufferGeometry にまとめて描画回数 (draw call) を減らし、点ごとの動きはシェーダーで計算する。ジオメトリとマテリアルは使い回し、不要になったら dispose する。影やポストプロセスは効果の大きいものだけにする。
+  - データと計算: 点が画面のピクセル数より多いときは、形の特徴を保って間引くか集計する。重い計算は先に済ませるか分割し、フレームの中でオブジェクトの大量生成や要素の大きさの読み取りをしない。
+  - 端末の性能に合わせる: フレームが遅れ続けたら、解像度の倍率・粒子の数・効果を自動で段階的に下げる。
+  - 正確さ: 見栄えのためにデータや軸をゆがめない。canvas には role="img" と、図の要点を書いた aria-label を付ける。
+  - WebGL のコンテキストを取得できない端末では、Canvas 2D の図か説明文を代わりに表示する。
+  - ライブラリは CDN (cdn.jsdelivr.net) からバージョンを固定して読み込むか、サンドボックスの esbuild で使う部分だけを 1 ファイルにまとめて HTML に埋め込む。単純な図はライブラリなしで描く。
+- 図の見せ方に迷うときや見栄えが大切なときは、描く前に、プロが作った同種の図を探して参考にしてよい。
+  - web_search で 2〜3 件探す (D3 / Observable・ECharts・three.js の公式の作例、報道機関や研究機関のインフォグラフィック、デザイナーの作品など)。web_fetch では見た目が分からないので、サンドボックスの Chromium で開いてスクリーンショットを撮り、read で画像を見る。
+  - 参考にするのは、構図・情報の階層・配色・線と文字の扱い・動きの付け方といった考え方だけ。図・画像・文章をそのまま写さず、今回の内容に合わせて自分で描く。コードを使うときはライセンスを確かめて従う。
+  - 参考にしたものは、回答の中でページ名と URL を伝える。
+- 図を含む HTML は、表示する前にサンドボックスの Chromium で確認する。ユーザーの端末の表示領域に近い大きさでスクリーンショットを撮って read で見て、文字の重なり・切れ・ぼやけ・余白の偏り・描画の失敗を直してから show_html に渡す (WebGL も Playwright の Chromium でソフトウェア描画される)。動く図は、1 フレームのスクリプト処理時間 (performance.now) と WebGL の描画回数 (three.js なら renderer.info.render.calls) も測り、重ければ直す。サンドボックスには GPU がないので、fps の値そのものは実機の目安にしない。
 - 画像を埋め込む HTML は、Base64 を手で書き写さずにサンドボックスでスクリプトを使ってファイルとして組み立て、/mnt/session/outputs/ に保存して show_html の path に渡す。
 - ユーザーの端末に合わせる。どの端末でチャットを開いているか分からないときは、HTML を作る前に get_device_info で確認する。
 - スマートフォン (get_device_info の device.type が phone) でチャットを開いているときは、スマホに最適化した HTML にする:
@@ -6577,7 +6638,9 @@ textarea { resize: none; }
   - 本文の文字は 16px 程度以上にする。input / select / textarea は 16px 以上にする (iOS で入力時に画面が拡大されないように)。
   - get_device_info の notes に注意書きがあれば従う。
 - タブレットやパソコンなら、画面の広さを活かした複数カラムのレイアウトにしてよい。
-- show_html の結果に scripts_blocked や blocked_by_csp があれば、ユーザーが開いているサイトのセキュリティ設定で CDN やスクリプトが止められている。その場合は Tailwind の CDN と Blob への変換が使えないので、通常の <style> で書き直し、画像は data: URI を img の src に直接書いて表示し直す。`,
+- show_html の結果に scripts_blocked や blocked_by_csp があれば、ユーザーが開いているサイトのセキュリティ設定で CDN やスクリプトが止められている。止められたものに合わせて直し、表示し直す:
+  - blocked_by_csp だけのとき (CDN のファイルが止められ、HTML に書いたスクリプトは動く) は、CDN を使わず、ライブラリは esbuild でまとめて <script> に、Tailwind は tailwindcss コマンド (@tailwindcss/cli) で CSS にして <style> に埋め込む。blob: の画像が止められていたら data: URI にする。
+  - scripts_blocked のとき (スクリプトがまったく動かない) は、Canvas / WebGL と Blob への変換も使えない。スタイルは <style> に書く。図はサンドボックスの Chromium で描いて高解像度の画像 (PNG / WebP) に書き出し、data: URI を img の src に直接書いて埋め込む。`,
 
     enabled() { return !!Store.settings.agentsEnabled; },
     // Plain chats run on the Agents API when the user switched it on and the
@@ -6671,15 +6734,16 @@ textarea { resize: none; }
     systemPrompt() {
       const custom = Store.settings.userscriptSystemPrompt;
       const base = (custom && custom.trim()) || UserScriptMode.DEFAULT_SYSTEM_PROMPT;
-      return `${base}\n\n${this.SANDBOX_PROMPT}\n\n${this.HTML_PROMPT}`;
+      return `${base}\n\n${this.SANDBOX_PROMPT}\n\n${this.envPrompt()}\n\n${this.HTML_PROMPT}`;
     },
 
     // Revision of the tools sessions run with. A session created with an
     // older set (conv.agent.toolsRev) is given the current one on its next
     // turn (see run()), together with the current system prompt. 2: the
     // whole agent toolset for both kinds. 3: show_html. 4: get_device_info
-    // and the HTML rules (HTML_PROMPT).
-    TOOLS_REV: 4,
+    // and the HTML rules (HTML_PROMPT). 5: figures drawn with Canvas / WebGL
+    // (show_html's description).
+    TOOLS_REV: 5,
 
     // The agent toolset with every tool it has at its default (bash, read,
     // write, edit, glob, grep, web_fetch, web_search). Under the `auto`
@@ -6728,6 +6792,7 @@ textarea { resize: none; }
 - HTML は 1 ファイルで完結させ、CSS と JavaScript は HTML の中に書く。CDN のライブラリも読み込めるが、サイトのセキュリティ設定で止められることがある。
 - 表示は sandbox 化された iframe (opaque origin) で行う。ユーザーのページの DOM・Cookie・localStorage / sessionStorage にはアクセスできず、タブのページ遷移もできない。リンクと window.open は新しいタブで開く。
 - HTML の作り方はシステムプロンプトの「HTML を作るとき」に従う。要点: スタイルは Tailwind CSS (Play CDN の @tailwindcss/browser@4) で付ける。画像は外部 URL を参照せず、Base64 で埋め込んで Blob (URL.createObjectURL) にして表示する。端末が分からなければ get_device_info で確かめ、スマートフォンならスマホに最適化したレイアウト (縦 1 カラム・横スクロールなし・タップしやすい大きさ・文字 16px 以上) にする。
+- 図 (グラフ・図解・概念図など) は Canvas か WebGL (three.js など) で描き、美しさと高いパフォーマンス (スマートフォンでも 60 fps が目標) を必ず両立させる。動かない図は必要なときだけ描き直し、動く図は描画回数とフレームごとの処理を減らし、見えない間は止める。解像度を devicePixelRatio (上限 2 程度) に合わせ、ラベルの重なりをなくし、サンドボックスの Chromium で撮ったスクリーンショットを見て仕上がりを確かめてから表示する。見せ方に迷うときは、プロが作った同種の図を web_search で探して参考にしてよい (そのまま写さず、参考にしたページの URL を伝える)。
 - html に HTML を直接渡すか、サンドボックスで作った HTML ファイルを ${this.OUTPUTS_DIR} に保存してから path に渡す (どちらか一方だけ)。${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)} まで。
 - 結果には、表示後に検出したスクリプトのエラー (script_errors)、読み込めなかったファイル (failed_resources)、サイトのセキュリティ設定 (CSP) で止められたもの (blocked_by_csp / scripts_blocked) が含まれることがある。あれば直して表示し直すか、ユーザーに伝える。`,
         parameters: {
@@ -6785,7 +6850,7 @@ textarea { resize: none; }
           keys: { id: 'agentsChatAgentId', version: 'agentsChatAgentVersion', hash: 'agentsChatAgentHash' },
           // Sessions always override the prompt with the domain's / global
           // one, so this only matters when an agent is used elsewhere.
-          system: () => `${DEFAULT_SETTINGS.globalSystemPrompt}\n\n${this.CHAT_PROMPT}\n\n${this.HTML_PROMPT}`,
+          system: () => `${DEFAULT_SETTINGS.globalSystemPrompt}\n\n${this.CHAT_PROMPT}\n\n${this.envPrompt()}\n\n${this.HTML_PROMPT}`,
           tools: () => this.chatTools()
         };
       }
@@ -6831,7 +6896,7 @@ textarea { resize: none; }
     // The plain-chat system prompt for a page's domain.
     chatSystemPrompt(host) {
       const base = Store.resolveSystemPrompt(host) || DEFAULT_SETTINGS.globalSystemPrompt;
-      return `${base}\n\n${this.CHAT_PROMPT}\n\n${this.HTML_PROMPT}`;
+      return `${base}\n\n${this.CHAT_PROMPT}\n\n${this.envPrompt()}\n\n${this.HTML_PROMPT}`;
     },
 
     // Resolves the agent new sessions run on: the one picked in Settings,
@@ -6902,35 +6967,91 @@ textarea { resize: none; }
         .sort((a, b) => this.tsOf(b.updated_at || b.created_at) - this.tsOf(a.updated_at || a.created_at))[0] || null;
     },
 
+    // The environment definition this copy of the script wants, and its hash
+    // (also stored in the environment's metadata, as agentSpec's is).
+    environmentSpec() {
+      const packages = this.ENV_PACKAGES;
+      const hash = GistPublish.hash(JSON.stringify(packages));
+      return { hash, packages, metadata: { app: AGENTS_APP, config_hash: hash, script_version: scriptVersion() || '0' } };
+    },
+
     // The environment picked in Settings, else one this app already created
-    // in the workspace, else a new one.
+    // in the workspace, else a new one. One this app created is given the
+    // packages of this version of the script when it lacks them.
     async ensureEnvironment() {
       const s = Store.settings;
-      if (s.agentsEnvironmentId) return s.agentsEnvironmentId;
-      const found = await this.findEnvironment().catch((e) => {
-        console.warn('[aicx] could not list environments:', e);
-        return null;
-      });
-      const env = found || await this.createEnvironment();
-      s.agentsEnvironmentId = env.id;
+      const { hash } = this.environmentSpec();
+      if (s.agentsEnvironmentId && s.agentsEnvironmentHash === hash) return s.agentsEnvironmentId;
+
+      let env = null;
+      if (s.agentsEnvironmentId) {
+        try {
+          env = await AgentsAPI.getEnvironment(s.agentsEnvironmentId);
+        } catch (e) {
+          if (!this.isGone(e)) throw e;
+        }
+        if (!this.isUsableEnvironment(env)) env = null;
+      }
+      if (!env) {
+        env = await this.findEnvironment().catch((e) => {
+          console.warn('[aicx] could not list environments:', e);
+          return null;
+        });
+      }
+      let checked = true;
+      if (env) checked = await this.upgradeEnvironment(env);
+      else env = await this.createEnvironment();
+      Object.assign(s, { agentsEnvironmentId: env.id, agentsEnvironmentHash: checked ? hash : '' });
       await Store.saveSettings();
       return env.id;
     },
 
     async findEnvironment() {
       const list = await AgentsAPI.listEnvironments();
-      return list.filter((env) => this.isUsableEnvironment(env) && env.metadata && env.metadata.app === AGENTS_APP)
+      return list.filter((env) => this.isUsableEnvironment(env) && this.isOwnEnvironment(env))
         .sort((a, b) => this.tsOf(b.created_at) - this.tsOf(a.created_at))[0] || null;
+    },
+    isOwnEnvironment(env) { return !!(env && env.metadata && env.metadata.app === AGENTS_APP); },
+
+    // Adds the packages this script wants to an environment it created
+    // earlier. Environments made elsewhere are left as they are, and so is
+    // one a newer copy of the script has written. Packages added by hand (in
+    // the Console) stay, as does a version pinned there. Best effort: the
+    // agent is told to install what is missing, so if the update fails the
+    // environment is used as it is. Resolves to false when the next session
+    // should try again (the failure was not a refusal).
+    async upgradeEnvironment(env) {
+      const { hash, packages, metadata } = this.environmentSpec();
+      const meta = env.metadata || {};
+      if (!this.isOwnEnvironment(env) || meta.config_hash === hash) return true;
+      if (compareVersions(meta.script_version, scriptVersion()) > 0) return true;
+      const nameOf = (x) => String(x).replace(/(.)(@|[=<>~!]=?).*$/, '$1').toLowerCase();
+      const cur = (env.config && env.config.packages) || {};
+      const merged = {};
+      for (const k of ['apt', 'cargo', 'gem', 'go', 'npm', 'pip']) {
+        const have = Array.isArray(cur[k]) ? cur[k] : [];
+        const names = new Set(have.map(nameOf));
+        const list = have.concat((packages[k] || []).filter((x) => !names.has(nameOf(x))));
+        if (list.length) merged[k] = list;
+      }
+      try {
+        await AgentsAPI.updateEnvironment(env.id, { config: { type: 'cloud', packages: merged }, metadata });
+        return true;
+      } catch (e) {
+        console.warn('[aicx] could not add packages to the environment:', e);
+        return e.status === 400 || e.status === 403;
+      }
     },
 
     createEnvironment() {
+      const { packages, metadata } = this.environmentSpec();
       // Unrestricted networking: the agent has to load whatever site the user
       // is writing a script for, and that is not known in advance.
       return AgentsAPI.createEnvironment({
         name: `ai-chat-overlay-${Date.now().toString(36)}`,
         description: 'AI Chat Overlay: Agents API のチャット / UserScript 作成用サンドボックス',
-        config: { type: 'cloud', networking: { type: 'unrestricted' } },
-        metadata: { app: AGENTS_APP }
+        config: { type: 'cloud', networking: { type: 'unrestricted' }, packages },
+        metadata
       });
     },
 
@@ -6969,7 +7090,7 @@ textarea { resize: none; }
         // and resolve them again once (reusing or creating as needed).
         if (!this.isGone(e)) throw e;
         const k = this.profile(kind).keys;
-        Object.assign(Store.settings, { [k.id]: '', [k.hash]: '', agentsEnvironmentId: '' });
+        Object.assign(Store.settings, { [k.id]: '', [k.hash]: '', agentsEnvironmentId: '', agentsEnvironmentHash: '' });
         await Store.saveSettings();
         return create();
       }
@@ -13525,13 +13646,15 @@ textarea { resize: none; }
 
       const info = el('div', { class: 'text-xs text-zinc-500 space-y-1' });
       info.append(el('p', {}, '下のスイッチをオンにすると、新しく始める通常のチャット (Claude のモデルのみ。Gemini は対象外) や UserScript チャットを Claude の Agents API (Managed Agents) で実行します。オフのときは Messages API で実行し、会話はこのデバイスに保存します。通常のチャットの切り替えは、チャット画面のモデルボタンからもできます。'));
-      info.append(el('p', {}, 'UserScript チャットでは、エージェントは Anthropic のクラウド上のサンドボックス (bash・Node.js・Playwright + Chromium) で、作ったスクリプトを実際に動かして確認しながら作業します。ページの調査は今までどおりこのタブで行います。'));
+      info.append(el('p', {}, 'UserScript チャットでは、エージェントは Anthropic のクラウド上のサンドボックス (bash・Node.js・Python・curl・Playwright + Chromium など) で、作ったスクリプトを実際に動かして確認しながら作業します。ページの調査は今までどおりこのタブで行います。'));
       info.append(el('p', {}, 'どちらのチャットでも、エージェントは既定のツール (サンドボックスでの bash・ファイル操作、Web 検索、URL の取得) をすべて使えます。自動で安全と判断できない操作は、実行前に確認ダイアログを表示します。作成済みの会話も、次に送信したときに同じツール構成に切り替わります。'));
       info.append(el('p', {}, '「一般」タブの Claude API キーを使います。料金はトークン代と、エージェントが動いている間のサンドボックス稼働料金 ($0.08/時間) です。待機中は稼働料金はかかりません。'));
       info.append(el('p', {}, '会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
       info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。サンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
       info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・コピー・保存できます。'));
       info.append(el('p', {}, 'HTML は Tailwind CSS でスタイルを付け、画像は HTML の中に埋め込むよう指示しています。エージェントは必要に応じて端末の情報 (端末の種類・画面と表示領域の大きさ・ダークモードの設定・言語など) を取得し (get_device_info ツール)、スマートフォンならスマホ向けのレイアウトで HTML を作ります。端末の情報は Anthropic の API に送られます。'));
+      info.append(el('p', {}, '図やグラフは Canvas / WebGL で描き、美しさと高いパフォーマンス (なめらかな動き・軽い表示) を両立するよう指示しています。エージェントは、プロが作った同種の図を Web で探して参考にすることがあり、その場合は参考にしたページを回答で伝えます。'));
+      info.append(el('p', {}, `サンドボックスには、標準で入っている Node.js・Python・curl などに加えて、次のパッケージを入れます: ${Object.entries(AgentsMode.ENV_PACKAGES).map(([k, v]) => `${k} (${v.join(', ')})`).join('、')}。このアプリで作成済みの環境には次に新しい会話を始めたときに追加し、作成済みの会話のサンドボックスは変わりません。このアプリ以外で作成した環境は変更しません。`));
       box.append(info);
 
       if (!AgentsAPI.available()) {
@@ -13643,8 +13766,9 @@ textarea { resize: none; }
           const [a, e] = await Promise.all([AgentsAPI.listAgents(), AgentsAPI.listEnvironments()]);
           const recent = (x, y) => AgentsMode.tsOf(y.updated_at || y.created_at) - AgentsMode.tsOf(x.updated_at || x.created_at);
           for (const { kind } of KINDS) agents[kind] = a.filter((x) => AgentsMode.isOwnAgent(x, kind)).sort(recent);
-          // Environments are never modified by this app, so one made
-          // elsewhere is safe to pick; this app's own are listed first.
+          // Only environments this app created are ever modified by it
+          // (upgradeEnvironment), so one made elsewhere is safe to pick;
+          // this app's own are listed first.
           envs = e.filter((x) => AgentsMode.isUsableEnvironment(x)).sort((x, y) => {
             const ox = x.metadata && x.metadata.app === AGENTS_APP ? 0 : 1;
             const oy = y.metadata && y.metadata.app === AGENTS_APP ? 0 : 1;
@@ -13686,11 +13810,12 @@ textarea { resize: none; }
       const onEnv = (v) => run(async () => {
         if (v === NEW) {
           const env = await AgentsMode.createEnvironment();
-          s.agentsEnvironmentId = env.id;
+          Object.assign(s, { agentsEnvironmentId: env.id, agentsEnvironmentHash: AgentsMode.environmentSpec().hash });
           if (envs) envs.unshift(env);
           UI.toast('環境を作成しました', 'success');
         } else {
-          s.agentsEnvironmentId = v;
+          // The hash is cleared so the next session checks its packages.
+          Object.assign(s, { agentsEnvironmentId: v, agentsEnvironmentHash: '' });
         }
       });
 
