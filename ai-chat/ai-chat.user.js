@@ -2,9 +2,9 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.7.0
-// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
-// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
+// @version      3.8.0
+// @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude and Gemini chats can optionally run on their Agents APIs (cloud sandbox, server-side runs, shared across devices). Optimized for iOS Safari.
+// @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude と Gemini のチャットは Agents API でも実行でき、その場合はクラウドのサンドボックスを使って作業し、会話を他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
 // @match        *://*/*
 // @run-at       document-idle
@@ -374,19 +374,24 @@
     // installed copies poll through @updateURL — never changes. The GitHub
     // token is not kept here (it lives in SecretKV).
     gistPublished: {},
-    // Agents API (Claude Managed Agents). When on, new UserScript-mode chats
-    // run as a Managed Agents session: Anthropic runs the agent loop and a
-    // cloud sandbox (bash, files, Playwright) while the page-inspection tools
-    // still execute here, in the user's tab. See AgentsMode.
+    // Agents API (Claude Managed Agents, or Gemini's when agentsModel is a
+    // Gemini model). When on, new UserScript-mode chats run as an agent
+    // session: Anthropic / Google runs the agent loop and a cloud sandbox
+    // (shell, files, a browser) while the page-inspection tools still execute
+    // here, in the user's tab. See AgentsMode.
     agentsEnabled: false,
     // When on, new plain chats with a Claude model run as a Managed Agents
     // session (transcript kept server-side, shared across devices) instead of
     // the Messages API (stored locally).
     agentsChatEnabled: false,
+    // The same for new plain chats with a Gemini model, on Gemini's managed
+    // agents instead of generateContent.
+    agentsGeminiChatEnabled: false,
     agentsModel: 'claude-opus-5-5',
     agentsEffort: 'high',
     // Per-session spend cap. The API only takes USD, so the yen amount is
-    // converted with the user's rate (AgentsMode.budgetCents).
+    // converted with the user's rate (AgentsMode.budgetCents). Gemini counts
+    // tokens instead (GeminiAgentsAPI._cap).
     agentsBudgetJpy: 1000,
     agentsJpyPerUsd: 150,
     // 'auto' (SSE with a polling watchdog), 'stream' or 'poll'.
@@ -534,10 +539,10 @@
     },
 
     // What `domain:<host>` holds for domain `d`, without touching `d`.
-    //   - Remote Agents conversations (AgentsMode.isRemote) are reduced to a
-    //     catalog entry: their transcript lives in the session on Anthropic's
-    //     side and is fetched when opened, so local storage does not grow
-    //     with usage.
+    //   - Claude Agents conversations (AgentsMode.catalogOnly) are reduced to
+    //     a catalog entry: their transcript lives in the session on
+    //     Anthropic's side and is fetched when opened, so local storage does
+    //     not grow with usage.
     //   - Conversations the storage Worker holds as they are (Cloud.isClean:
     //     uploaded and unchanged since, or a stub known from its list) are
     //     left out entirely; they are fetched when opened.
@@ -551,7 +556,7 @@
       const conversations = [];
       for (const c of d.conversations || []) {
         if (!c) { conversations.push(c); continue; }
-        if (AgentsMode.isRemote(c)) { conversations.push(this.catalogOf(c)); continue; }
+        if (AgentsMode.catalogOnly(c)) { conversations.push(this.catalogOf(c)); continue; }
         if (c._remoteOnly || Cloud.isClean(c)) continue;
         const r = this.convRecord(c);
         for (const a of r.bodies) bodies.push(a);
@@ -752,7 +757,7 @@
         pageUrl: c.pageUrl, pageTitle: c.pageTitle,
         messages: [],
         agent: {
-          kind: a.kind, sessionId: a.sessionId || null, model: a.model, effort: a.effort,
+          kind: a.kind, sessionId: a.sessionId || null, owner: a.owner, model: a.model, effort: a.effort,
           budgetCents: a.budgetCents, costCents: a.costCents || 0, toolsRev: a.toolsRev
         }
       };
@@ -858,6 +863,7 @@
       if (Cloud.enabled()) {
         try {
           const gone = await Cloud.sweep(cutoff, { keep });
+          AgentsMode.forget(gone.map((id) => ({ id })));
           removed += gone.length;
         } catch (e) {
           console.warn('[aicx] cloud retention sweep failed:', e);
@@ -1172,6 +1178,8 @@
       else if (/\bflash\b/i.test(s)) tier = 'F';
       else if (/\bultra\b/i.test(s)) tier = 'U';
       else if (/\bnano\b/i.test(s)) tier = 'N';
+      // Gemini 4 names its tiers: "gemini-4-carbon" → "4 Carbon".
+      else if (ver && /^\d+-(carbon|neon|hydrogen|argon)\b/i.test(s)) tier = ` ${s.replace(/^\d+-([a-z])([a-z]+).*$/i, (_, a, b) => a.toUpperCase() + b)}`;
       const out = ver + tier;
       return out || s.slice(0, 6).toUpperCase();
     },
@@ -2249,6 +2257,12 @@
     createSession(body) { return this.request('POST', '/sessions', body); },
     getSession(id) { return this.request('GET', `/sessions/${encodeURIComponent(id)}`); },
     updateSession(id, body) { return this.request('POST', `/sessions/${encodeURIComponent(id)}`, body); },
+    // Writes who a session belongs to into it (RemoteHistory.claim). That may
+    // count as a change of the session, so when it was last used is kept with
+    // it (read back by RemoteHistory.toConv).
+    setOwner(id, owner, usedAt) {
+      return this.updateSession(id, { metadata: { owner, claimed: `${now()}:${usedAt || 0}` } });
+    },
     deleteSession(id) { return this.request('DELETE', `/sessions/${encodeURIComponent(id)}`); },
     sendEvents(id, events, opts) { return this.request('POST', `/sessions/${encodeURIComponent(id)}/events`, { events }, opts); },
 
@@ -2320,6 +2334,1260 @@
   };
 
   // =========================================================================
+  // 4e. Gemini Managed Agents (Interactions API) client
+  // =========================================================================
+  //
+  // The Gemini counterpart of AgentsAPI, with the same methods, so AgentsMode
+  // drives both the same way. Gemini has no session object; one is made of:
+  //
+  //   - A managed agent per conversation (`aicx-…`, its id is the session
+  //     id). It holds the prompt, the tools and the model, and owns the
+  //     conversation's sandbox. Its description is the conversation's catalog
+  //     entry (describe), which is how other devices find it. What the user
+  //     said is kept there too: interactions read back come without it,
+  //     whatever the docs say (seen 2026-12).
+  //   - A chain of background interactions, each naming the one before it.
+  //     A user turn is one interaction; every time the agent asks for one of
+  //     our functions the interaction ends, and the answer starts the next.
+  //
+  // What an interaction did (its steps, streamed or fetched) is translated
+  // into the event types of a Claude session (eventsOf / _reader). An event
+  // has the same id whichever way it arrived, so consumers can drop repeats.
+  //
+  // Differences the callers have to know about:
+  //   - Interactions are kept for 55 days (1 day on the free tier) and a
+  //     sandbox for 7 days after its last use. The transcript is therefore
+  //     stored like a local chat's (AgentsMode.catalogOnly), and a turn sent
+  //     after either is gone carries on without it (_create).
+  //   - The spend cap is a token count per interaction, not money per
+  //     session (_cap). Costs are our own estimate from the list prices.
+  //   - No reasoning effort, no permission asks, text and images only as
+  //     input (other files are uploaded into the sandbox).
+  const GEMINI_AGENT_BASE = 'antigravity-preview-09-2026';
+  // The models the base agent runs, with their list prices in USD per 1M
+  // tokens: [input, output including thinking, cached input]. The 3.x Flash
+  // prices are those in effect from 2027-01-01.
+  const GEMINI_AGENT_MODELS = [
+    { id: 'gemini-helium', display: 'Gemini Helium', price: [1.5, 7.5, 0.075] },
+    { id: 'gemini-4-carbon', display: 'Gemini Carbon', price: [4, 20, 0.2] },
+    { id: 'gemini-4-neon', display: 'Gemini Neon', price: [3, 15, 0.15] },
+    { id: 'gemini-4-hydrogen', display: 'Gemini Hydrogen', price: [1.5, 7.5, 0.075] },
+    { id: 'gemini-3.8-flash', display: 'Gemini 3.8 Flash', price: [1.5, 7.5, 0.15] },
+    { id: 'gemini-3.6-flash', display: 'Gemini 3.6 Flash', price: [1.5, 7.5, 0.15] },
+    { id: 'gemini-3.5-flash-lite', display: 'Gemini 3.5 Flash-Lite', price: [0.3, 2.5, 0.03] }
+  ];
+
+  const GeminiAgentsAPI = {
+    ID_PREFIX: 'aicx-',
+    FILE_PREFIX: 'genv:',
+    // Where the agent saves files the user should get, and where files the
+    // user attached go.
+    OUTPUTS_DIR: '/workspace/outputs/',
+    UPLOADS_DIR: '/workspace/uploads/',
+    // First line of the message that has an interaction stopped by its token
+    // cap go on. Never shown.
+    CONTINUE: '(aicx: continue)',
+    // Never cap an interaction lower than this: the prompt alone needs some.
+    MIN_CAP_TOKENS: 20000,
+    // Automatic continuations per user turn (see _cap).
+    MAX_CONTINUES: 30,
+    CANCEL_WAIT_MS: 20000,
+
+    owns(sid) { return String(sid || '').startsWith(this.ID_PREFIX); },
+    ownsFile(id) { return String(id || '').startsWith(this.FILE_PREFIX); },
+    available() { return typeof fetch === 'function' || !!_gmXhr; },
+    supportsModel(id) { return GEMINI_AGENT_MODELS.some((m) => m.id === id); },
+    _sleep(ms) { return new Promise((r) => setTimeout(r, ms)); },
+
+    // ---- transport -----------------------------------------------------------
+    // The API answers CORS requests, so fetch comes first (it streams
+    // everywhere) and GM_xmlhttpRequest is for pages whose CSP blocks it.
+    // `_fetchOk` is what this page turned out to allow (undefined = not known
+    // yet).
+    _fetchOk: undefined,
+
+    httpError(status, text) {
+      let code = '';
+      let detail = text || '';
+      try {
+        const j = JSON.parse(text);
+        const e = (Array.isArray(j) ? j[0] : j).error;
+        if (e) { code = String(e.status || e.code || ''); detail = e.message || ''; }
+      } catch { /* not JSON — keep the raw text */ }
+      let hint = '';
+      // An invalid key is a 400 here.
+      if (status === 401 || status === 403 || /api key (not valid|expired|not found)/i.test(detail)) hint = '（設定 → 一般 の Gemini API キーと、キーのプロジェクトの権限を確認してください）';
+      else if (status === 402) hint = '（前払いの残高が不足しています）';
+      else if (status === 429) hint = '（レート制限または利用枠の上限に達しました。しばらく待ってから再送してください）';
+      const err = new Error(`Gemini Agents API エラー: ${status} ${code ? `${code}: ` : ''}${detail}${hint}`.trim());
+      err.status = status;
+      err.detail = detail;
+      if (status >= 500) err.retryable = true;
+      return err;
+    },
+
+    headers(extra) { return Object.assign({ 'x-goog-api-key': Store.settings.apiKey || '' }, extra || {}); },
+
+    // One HTTP exchange: { status, text, bytes } (`bytes` only when asked for
+    // and the reply is a success).
+    async _send(method, url, { body, headers, signal, bytes = false } = {}) {
+      const h = this.headers(headers);
+      let failed = null;
+      if (this._fetchOk !== false && typeof fetch === 'function') {
+        try {
+          const res = await fetch(url, { method, headers: h, body, signal, credentials: 'omit' });
+          this._fetchOk = true;
+          if (bytes && res.ok) return { status: res.status, text: '', bytes: await res.arrayBuffer() };
+          return { status: res.status, text: await res.text(), bytes: null };
+        } catch (e) {
+          if (e && e.name === 'AbortError') throw e;
+          failed = e;
+        }
+      }
+      if (!_gmXhr) throw failed || new Error('Gemini Agents API に接続できませんでした。');
+      const out = bytes
+        ? await gmRequestBytes({ method, url, headers: h, signal, anonymous: true })
+        : await gmRequest({ method, url, headers: h, body, signal });
+      // It is this page that keeps fetch from the API, not the network.
+      if (failed && this._fetchOk === undefined) this._fetchOk = false;
+      if (!bytes) return { status: out.status, text: out.responseText || out.statusText || '', bytes: null };
+      const ok = out.status >= 200 && out.status < 300;
+      let text = '';
+      if (!ok) { try { text = out.bytes ? new TextDecoder().decode(out.bytes) : ''; } catch {} }
+      return { status: out.status, text: text || out.statusText || '', bytes: ok ? out.bytes : null };
+    },
+
+    async request(method, path, body, { signal, retries = method === 'GET' ? 2 : 0 } = {}) {
+      if (!Store.settings.apiKey) throw new Error('Gemini API キーが未設定です。設定 → 一般 で登録してください。');
+      for (let attempt = 0; ; attempt++) {
+        const r = await this._send(method, API_BASE + path, {
+          body: body === undefined ? undefined : JSON.stringify(body),
+          headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+          signal
+        });
+        if (r.status >= 200 && r.status < 300) {
+          try { return r.text ? JSON.parse(r.text) : null; } catch { return null; }
+        }
+        const err = this.httpError(r.status, r.text);
+        if ((r.status === 429 || err.retryable) && attempt < retries) {
+          await this._sleep(1000 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    },
+
+    // ---- session state -------------------------------------------------------
+    // What this page knows of a session. `g` is the part stored with the
+    // conversation (conv.agent.g is this very object) and, mostly, in the
+    // agent's description: `head` the newest interaction, `seq` how many
+    // there have been (the higher one is the newer state), `env` the sandbox
+    // (`renewed` when it replaced the one the agent came with), `cost` the
+    // cents spent before `head`.
+    _s: new Map(),
+    state(sid) {
+      let S = this._s.get(sid);
+      if (!S) {
+        S = {
+          sid, g: { head: null, seq: 0, env: null, renewed: false, cost: 0, budget: 0, cap: 0 },
+          status: '', synced: null, spent: 0, pending: new Set(), results: new Map(), names: new Map(),
+          pump: null, sink: null, buffer: [], agentAt: 0, n: 0
+        };
+        this._s.set(sid, S);
+      }
+      return S;
+    },
+    // Ties a conversation's stored state (conv.agent) to its session.
+    bind(st) {
+      const S = this.state(st.sessionId);
+      if (st.g !== S.g) {
+        if (st.g && (st.g.seq || 0) >= (S.g.seq || 0)) Object.assign(S.g, st.g);
+        st.g = S.g;
+      }
+      return S;
+    },
+
+    CATALOG_KEYS: ['kind', 'host', 'conv', 'owner', 'title', 'head', 'seq', 'env', 'renewed', 'cost', 'budget', 'at', 'up', 'turns'],
+    // `turns`: { i: interaction, t: text, s: selection, f: file names,
+    // u / n: address and title of the page shared } of each user turn.
+    // Descriptions hold far more than this (900,000 characters were taken).
+    MAX_TURNS: 300,
+    TURN_CHARS: 6000,
+    addTurn(S, iid, blocks) {
+      const p = AgentsMode.parseUserContent(blocks);
+      const turn = { i: iid, t: p.text.slice(0, this.TURN_CHARS) };
+      if (p.selection) turn.s = p.selection.slice(0, 1000);
+      if (p.attachments.length) turn.f = p.attachments.map((a) => a.name);
+      if (p.page) Object.assign(turn, { u: p.page.url, n: p.page.title });
+      S.g.turns = (S.g.turns || []).concat(turn).slice(-this.MAX_TURNS);
+    },
+    turnOf(S, iid) { return (S.g.turns || []).find((x) => x.i === iid) || null; },
+    // A kept turn as the user_input step it was (AgentsMode.composeContent).
+    turnStep(turn) {
+      const H = AgentsMode.HDR;
+      const text = (t) => ({ type: 'text', text: t });
+      const content = [];
+      if (turn.u) content.push(text(`${H.page}\nURL: ${turn.u}\nTitle: ${turn.n || ''}`));
+      for (const f of turn.f || []) content.push(text(`${H.attach}${f}]\n(内容は省略)`));
+      if (turn.s) content.push(text(`${H.selection}\n"""\n${turn.s}\n"""`));
+      content.push(text(turn.t || H.noText));
+      return { type: 'user_input', content };
+    },
+    // What an interaction was given, the user's part included.
+    inputsOf(S, it) {
+      const { inputs } = this.split(it);
+      const turn = inputs.some((s) => s.type === 'user_input') ? null : this.turnOf(S, it.id);
+      return turn ? inputs.concat(this.turnStep(turn)) : inputs;
+    },
+    describe(g) {
+      const out = { app: AGENTS_APP };
+      for (const k of this.CATALOG_KEYS) if (g[k] !== undefined && g[k] !== null && g[k] !== '') out[k] = g[k];
+      return JSON.stringify(out);
+    },
+    catalogOf(agent) {
+      try {
+        const m = JSON.parse((agent && agent.description) || '');
+        return m && m.app === AGENTS_APP ? m : null;
+      } catch { return null; }
+    },
+    // Reads the agent again (unless that was less than `maxAge` ago): another
+    // device may have taken the conversation on.
+    async refresh(S, maxAge = 0) {
+      if (maxAge && Date.now() - S.agentAt < maxAge) return S;
+      const a = await this.request('GET', `/agents/${encodeURIComponent(S.sid)}`);
+      S.agentAt = Date.now();
+      const m = this.catalogOf(a);
+      if (m && (m.seq || 0) > (S.g.seq || 0)) {
+        for (const k of this.CATALOG_KEYS) if (m[k] !== undefined) S.g[k] = m[k];
+      }
+      // Written to conversations that had none (setOwner) without a new `seq`.
+      if (m && m.owner) S.g.owner = m.owner;
+      if (a && a.agent_config && a.agent_config.model) S.g.model = a.agent_config.model;
+      if (!S.g.env && !S.g.renewed && a && a.environment_id) S.g.env = a.environment_id;
+      return S;
+    },
+    // Writes the catalog entry, one request at a time; calls meanwhile are
+    // served by one more. Best effort: this device has the state anyway.
+    saveCatalog(S) {
+      S.dirty = true;
+      if (S.saving) return S.saving;
+      S.saving = (async () => {
+        while (S.dirty) {
+          S.dirty = false;
+          await this.request('PATCH', `/agents/${encodeURIComponent(S.sid)}`, { description: this.describe(S.g) });
+        }
+      })().catch((e) => console.warn('[aicx] could not update the Gemini agent:', e)).finally(() => { S.saving = null; });
+      return S.saving;
+    },
+
+    // Writes who the conversation belongs to into its catalog entry, unless
+    // that is known already.
+    async setOwner(sid, owner) {
+      const m = this.catalogOf(await this.request('GET', `/agents/${encodeURIComponent(sid)}`));
+      if (!m || m.owner) return;
+      const S = this._s.get(sid);
+      if (S) S.g.owner = owner;
+      await this.request('PATCH', `/agents/${encodeURIComponent(sid)}`, { description: this.describe(Object.assign({}, m, { owner })) });
+    },
+
+    // ---- cost ----------------------------------------------------------------
+    priceOf(model) {
+      const m = GEMINI_AGENT_MODELS.find((x) => x.id === model);
+      // Not listed: assume the dearest, so a cap still holds.
+      return m ? m.price : [4, 20, 0.2];
+    },
+    // Estimated US cents of an interaction's usage.
+    centsOf(usage, model) {
+      if (!usage) return 0;
+      const n = (k) => Number(usage[k]) || 0;
+      const [pin, pout, pcache] = this.priceOf(model);
+      const cached = Math.min(n('total_cached_tokens'), n('total_input_tokens'));
+      const usd = ((n('total_input_tokens') - cached + n('total_tool_use_tokens')) * pin + cached * pcache
+        + (n('total_output_tokens') + n('total_thought_tokens')) * pout) / 1e6;
+      return Math.round(usd * 1e6) / 1e4;
+    },
+    // Keeps the session within its budget. The API caps the tokens of one
+    // interaction (cached ones not counted), so what is left is converted at
+    // the output price, the dearest: a run nobody watches can't spend more.
+    // Most tokens are cheaper input, so an interaction usually reaches its cap
+    // with money left; the page following it then has it go on
+    // (continueWork) under a cap worked out afresh.
+    async _cap(S) {
+      const g = S.g;
+      if (!g.budget) return;
+      const left = Math.max(0, g.budget - (S.spent || 0));
+      const tokens = Math.max(this.MIN_CAP_TOKENS, Math.floor((left / 100) / (this.priceOf(g.model)[1] / 1e6)));
+      if (g.cap && g.cap <= tokens * 1.1 && g.cap >= tokens * 0.5) return;
+      await this.request('PATCH', `/agents/${encodeURIComponent(S.sid)}`, { agent_config: this.agentConfig(g.model, tokens) }, { retries: 1 });
+      g.cap = tokens;
+    },
+    agentConfig(model, tokens) {
+      return Object.assign({ type: 'antigravity', model }, tokens ? { max_total_tokens: tokens } : {});
+    },
+
+    // ---- sessions ------------------------------------------------------------
+    // `spec`: { id, kind, host, conv, owner, title, model, budget (cents),
+    // system, tools }. Making the sandbox takes several seconds, so the caller picks
+    // the id (newId) and stores it first: a page left meanwhile finds the
+    // agent again (409 below).
+    newId() { return `${this.ID_PREFIX}${uid()}`; },
+    async createSession(spec) {
+      const { id } = spec;
+      const S = this.state(id);
+      Object.assign(S.g, {
+        kind: spec.kind, host: spec.host || '', conv: spec.conv || '', owner: spec.owner || '', title: String(spec.title || '').slice(0, 80),
+        model: spec.model, budget: spec.budget || 0, at: now(), up: now()
+      });
+      S.g.cap = S.g.budget ? Math.max(this.MIN_CAP_TOKENS, Math.floor((S.g.budget / 100) / (this.priceOf(spec.model)[1] / 1e6))) : 0;
+      let a;
+      try {
+        a = await this.request('POST', '/agents', {
+          id,
+          description: this.describe(S.g),
+          base_agent: GEMINI_AGENT_BASE,
+          agent_config: this.agentConfig(spec.model, S.g.cap),
+          system_instruction: spec.system,
+          tools: spec.tools,
+          environment: this.environmentConfig()
+        });
+      } catch (e) {
+        // The id is this conversation's alone, so an agent that exists
+        // already is its own: an earlier try got through although its answer
+        // did not arrive here.
+        if (e.status !== 409) throw e;
+        a = await this.request('GET', `/agents/${encodeURIComponent(id)}`);
+      }
+      S.g.env = (a && a.environment_id) || null;
+      S.agentAt = Date.now();
+      return { id };
+    },
+    environmentConfig() { return { type: 'remote', sources: AgentsMode.geminiSources() }; },
+
+    async getSession(sid) {
+      const S = this.state(sid);
+      await this.refresh(S, 3000);
+      await this._sync(S);
+      return {
+        id: sid,
+        status: S.status === 'in_progress' ? 'running' : 'idle',
+        usage: { list_cost: { amount: String(S.spent || 0) } },
+        budget: S.g.budget ? { max_list_cost: { amount: String(S.g.budget) } } : null
+      };
+    },
+    async updateSession(sid, body) {
+      const S = this.state(sid);
+      const cap = body && body.budget && body.budget.max_list_cost;
+      if (cap) {
+        S.g.budget = Number(cap.amount) || S.g.budget;
+        this.saveCatalog(S);
+      }
+    },
+    // This app's agents, as their catalog entries.
+    async listSessions() {
+      const out = [];
+      let page = '';
+      for (let i = 0; i < 5; i++) {
+        const r = await this.request('GET', `/agents?page_size=100${page ? `&page_token=${encodeURIComponent(page)}` : ''}`);
+        for (const a of (r && r.agents) || []) {
+          const m = a && this.owns(a.id) ? this.catalogOf(a) : null;
+          if (m) out.push(Object.assign({}, m, { id: a.id, model: (a.agent_config && a.agent_config.model) || '' }));
+        }
+        page = r && r.next_page_token;
+        if (!page) break;
+      }
+      return out;
+    },
+    // The agent takes its sandbox and files with it. Interactions outlive it,
+    // so they are deleted one by one, from the newest back; those left when
+    // the page goes away meanwhile expire on their own.
+    async deleteSession(sid) {
+      const S = this.state(sid);
+      try { await this.refresh(S); } catch (e) { if (e.status !== 404) throw e; }
+      this._stopPump(S);
+      if (S.g.head && S.status !== 'completed') await this._cancel(S.g.head).catch(() => {});
+      await this.request('DELETE', `/agents/${encodeURIComponent(sid)}`).catch((e) => { if (e.status !== 404) throw e; });
+      if (S.g.renewed && S.g.env) await this.request('DELETE', `/environments/${encodeURIComponent(S.g.env)}`).catch(() => {});
+      let id = S.g.head;
+      for (let i = 0; id && i < 1000; i++) {
+        let prev = null;
+        try {
+          prev = (await this.interaction(id)).previous_interaction_id || null;
+          await this.request('DELETE', `/interactions/${encodeURIComponent(id)}`);
+        } catch (e) {
+          if (e.status !== 404) console.warn('[aicx] could not delete a Gemini interaction:', id, e);
+        }
+        this._cache.delete(id);
+        id = prev;
+      }
+      this._s.delete(sid);
+    },
+
+    // ---- interactions --------------------------------------------------------
+    // Interactions that are over never change; the newest ones read are kept.
+    _cache: new Map(),
+    isFinal(status) { return !!status && status !== 'in_progress' && status !== 'queued'; },
+    async interaction(id, { fresh = false } = {}) {
+      if (!fresh && this._cache.has(id)) return this._cache.get(id);
+      const it = await this.request('GET', `/interactions/${encodeURIComponent(id)}`);
+      if (!it) throw new Error('Gemini Agents API: インタラクションを読み取れませんでした。');
+      if (!it.id) it.id = id;
+      if (this.isFinal(it.status)) {
+        this._cache.set(id, it);
+        while (this._cache.size > 300) this._cache.delete(this._cache.keys().next().value);
+      }
+      return it;
+    },
+    // Refused (400) while anyone streams the interaction, so close our own
+    // stream first; the server takes some seconds to notice.
+    BUSY_RE: /already connected/i,
+    async _cancel(id) {
+      for (const t = Date.now(); ;) {
+        try {
+          return await this.request('POST', `/interactions/${encodeURIComponent(id)}/cancel`, undefined, { retries: 1 });
+        } catch (e) {
+          if (Date.now() - t > 14000 || !this.BUSY_RE.test(e.detail || '')) throw e;
+          await this._sleep(500);
+        }
+      }
+    },
+
+    // Request input (a string, content, or steps) as steps.
+    stepsIn(v) {
+      const out = [];
+      let user = null;
+      for (const x of v == null ? [] : Array.isArray(v) ? v : [v]) {
+        if (x && typeof x === 'object' && (/_(input|output|call|result)$/.test(x.type || '') || x.type === 'thought')) {
+          out.push(x);
+          user = null;
+          continue;
+        }
+        if (!user) { user = { type: 'user_input', content: [] }; out.push(user); }
+        user.content.push(typeof x === 'string' ? { type: 'text', text: x } : x);
+      }
+      return out;
+    },
+    // An interaction's steps, apart: what it was given, and what the agent
+    // did. The results of our functions are given; those of the sandbox's own
+    // file tools follow their call within the same interaction.
+    split(it) {
+      const steps = Array.isArray(it.steps) ? it.steps : [];
+      const called = new Set(steps.filter((s) => s && s.type === 'function_call').map((s) => s.id));
+      const given = (s) => s.type === 'user_input' || s.type === 'system_input' || (s.type === 'function_result' && !called.has(s.call_id));
+      const inputs = this.stepsIn(it.input);
+      return {
+        inputs: inputs.length ? inputs : steps.filter((s) => s && given(s)),
+        outputs: steps.filter((s) => s && !given(s))
+      };
+    },
+    // The function calls an interaction ended on, still to be answered.
+    pendingOf(outputs) {
+      const done = new Set(outputs.filter((s) => s.type === 'function_result').map((s) => s.call_id));
+      return outputs.filter((s) => s.type === 'function_call' && !done.has(s.id));
+    },
+    // Takes in a finished (or running) head interaction.
+    _note(S, it) {
+      S.synced = it.id;
+      S.status = this.isFinal(it.status) ? it.status : 'in_progress';
+      S.spent = (S.g.cost || 0) + this.centsOf(it.usage, S.g.model);
+      if (it.environment_id && (!S.g.env || S.g.renewed)) S.g.env = it.environment_id;
+      S.pending = new Set();
+      if (S.status === 'requires_action') {
+        for (const c of this.pendingOf(this.split(it).outputs)) {
+          S.pending.add(c.id);
+          S.names.set(c.id, c.name);
+          // Nobody here can answer a function we never declared.
+          if (!AgentsMode.isOwnTool(c.name) && !S.results.has(c.id)) S.results.set(c.id, { error: `未知のツールです: ${c.name}` });
+        }
+      }
+    },
+    // Brings the state of the head interaction up to date.
+    async _sync(S) {
+      const id = S.g.head;
+      if (!id) { S.status = 'new'; S.pending = new Set(); return; }
+      if (S.pump && S.pump.iid === id) return; // the pump keeps it
+      if (S.synced === id && S.status !== 'in_progress') return;
+      try {
+        this._note(S, await this.interaction(id, { fresh: true }));
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        // Past its retention.
+        S.synced = id;
+        S.status = 'expired';
+        S.spent = S.g.cost || 0;
+        S.pending = new Set();
+      }
+    },
+
+    // ---- translation into session events ---------------------------------------
+    // Every event carries `iid` (its interaction) and `base` (when the server
+    // created that, '' while unknown — never this device's clock), which
+    // together are the cursor of what has been shown.
+    cursorOf(ev) { return `${ev.iid}|${ev.base || ''}`; },
+    cursorId(cursor) { return String(cursor || '').split('|')[0]; },
+    _event(c, type, id, rest) {
+      return Object.assign({ type, id, iid: c.iid, base: c.base, processed_at: c.at || c.base || new Date().toISOString() }, rest);
+    },
+    textOf(r) {
+      if (r == null) return '';
+      if (typeof r === 'string') return r;
+      if (Array.isArray(r)) return r.map((x) => (typeof x === 'string' ? x : x && x.type === 'text' ? x.text || '' : x && x.type === 'image' ? '[画像]' : JSON.stringify(x))).join('\n');
+      if (Array.isArray(r.content) && r.content.every((x) => x && x.type)) return this.textOf(r.content);
+      return JSON.stringify(r);
+    },
+    // A command's output comes as "[STDOUT]\n…\n\n[STDERR]\n…". Gives the text
+    // to show and, for a failure, the line that says why (a traceback's last).
+    commandOutput(text) {
+      const m = /^\[STDOUT\]\n([\s\S]*?)\n*\[STDERR\]\n?([\s\S]*)$/.exec(text);
+      if (!m) return { text, why: '' };
+      const out = m[1].replace(/\s+$/, '');
+      const err = m[2].trim();
+      return { text: [out, err && `[stderr]\n${err}`].filter(Boolean).join('\n'), why: err.split('\n').pop().trim() };
+    },
+    inputEvents(c, inputs) {
+      const out = [];
+      let u = 0;
+      for (const s of inputs) {
+        if (s.type === 'function_result') {
+          out.push(this._event(c, 'user.custom_tool_result', `r:${s.call_id}`, {
+            custom_tool_use_id: s.call_id, content: [{ type: 'text', text: this.textOf(s.result) }], is_error: !!s.is_error
+          }));
+        } else if (s.type === 'user_input') {
+          const id = `${c.iid}:u${u++}`;
+          const content = (Array.isArray(s.content) ? s.content : this.stepsIn(s.content).flatMap((x) => x.content)).map((x) => (x && x.type === 'image'
+            ? { type: 'image', source: { type: 'base64', media_type: x.mime_type || 'image/png', data: x.data || '' } } : x));
+          const first = content.find((x) => x && x.type === 'text');
+          if (first && String(first.text).startsWith(this.CONTINUE)) continue;
+          out.push(this._event(c, 'user.message', id, { content }));
+        }
+      }
+      return out;
+    },
+    // One output step. `c.m` / `c.t` number the messages and thoughts, which
+    // have no id of their own.
+    stepEvents(c, s) {
+      const a = s.arguments || {};
+      const use = (name, input) => [this._event(c, 'agent.tool_use', s.id, { name, input })];
+      const result = (text, bad, why) => [this._event(c, 'agent.tool_result', `r:${s.call_id}`, {
+        tool_use_id: s.call_id, content: [{ type: 'text', text }], is_error: !!bad, reason: why || ''
+      })];
+      switch (s.type) {
+        case 'thought':
+          return [this._event(c, 'span.model_request_start', `${c.iid}:t${c.t++}`)];
+        case 'model_output': {
+          const id = `${c.iid}:m${c.m++}`;
+          const text = (s.content || []).filter((x) => x && x.type === 'text').map((x) => x.text || '').join('');
+          return text ? [this._event(c, 'agent.message', id, { content: [{ type: 'text', text }] })] : [];
+        }
+        case 'function_call':
+          return AgentsMode.isOwnTool(s.name) ? [this._event(c, 'agent.custom_tool_use', s.id, { name: s.name, input: a })] : use(s.name, a);
+        case 'function_result':
+          return result(this.textOf(s.result), s.is_error);
+        case 'code_execution_call':
+          return use(a.language === 'python' ? 'python' : 'bash', { command: a.code || '' });
+        case 'code_execution_result': {
+          const o = this.commandOutput(this.textOf(s.result));
+          return result(o.text, s.is_error, o.why);
+        }
+        case 'google_search_call':
+          return use('web_search', { query: (a.queries || []).join(' / ') });
+        case 'google_search_result':
+          return result(s.is_error ? '検索できませんでした' : '検索結果を取得しました', s.is_error);
+        case 'url_context_call':
+          return use('web_fetch', { url: (a.urls || []).join(' ') });
+        case 'url_context_result': {
+          const list = Array.isArray(s.result) ? s.result : [];
+          return result(list.map((x) => `${x.url || ''}: ${x.status || ''}`).join('\n') || '完了', s.is_error);
+        }
+        default:
+          if (/_call$/.test(s.type || '') && s.id) return use(s.name || s.type.replace(/_call$/, ''), a);
+          if (/_result$/.test(s.type || '') && s.call_id) return result(this.textOf(s.result), s.is_error);
+          return []; // step types added later
+      }
+    },
+    // How an interaction ended. `total`: cents spent in the session by then.
+    endEvents(c, it, outputs, total) {
+      const out = [this._event(c, 'session.usage', `${c.iid}:usage`, { usage: { list_cost: { amount: String(total || 0) } } })];
+      const idle = (type, extra) => out.push(this._event(c, 'session.status_idle', `${c.iid}:end`, { stop_reason: Object.assign({ type }, extra) }));
+      switch (it.status) {
+        case 'requires_action': idle('requires_action', { event_ids: this.pendingOf(outputs).map((s) => s.id) }); break;
+        case 'incomplete':
+        case 'requires_continuation':
+        case 'budget_exceeded': idle('budget_reached'); break;
+        case 'cancelled': out.push(this._event(c, 'user.interrupt', `${c.iid}:stop`)); idle('end_turn'); break;
+        case 'failed': {
+          const e = (it.errors || [])[0] || it.error || {};
+          out.push(this._event(c, 'session.error', `${c.iid}:error`, { error: { type: e.code, message: [e.code, e.message].filter(Boolean).join(': ') } }));
+          idle('retries_exhausted');
+          break;
+        }
+        default: idle('end_turn');
+      }
+      return out;
+    },
+    // Everything about a fetched interaction. Of one still running, the last
+    // step may be half done and is left for later.
+    eventsOf(S, it, total) {
+      const { outputs } = this.split(it);
+      const inputs = this.inputsOf(S, it);
+      const c = { iid: it.id, base: it.created || '', at: it.created, m: 0, t: 0 };
+      const final = this.isFinal(it.status);
+      const out = this.inputEvents(c, inputs);
+      out.push(this._event(c, 'session.status_running', `${it.id}:run`));
+      for (const s of final ? outputs : outputs.slice(0, -1)) out.push(...this.stepEvents(c, s));
+      if (final) out.push(...this.endEvents(Object.assign(c, { at: it.updated || it.created }), it, outputs, total));
+      return out;
+    },
+
+    // ---- history ---------------------------------------------------------------
+    // The interactions up to the head, oldest first, going back until `stop`
+    // says so. `truncated` on the list when older ones are past retention.
+    async chain(S, stop) {
+      const list = [];
+      list.truncated = false;
+      let id = S.g.head;
+      while (id && list.length < 1000) {
+        let it;
+        try {
+          it = await this.interaction(id, { fresh: id === S.g.head && !this._cache.has(id) });
+        } catch (e) {
+          if (e.status !== 404) throw e;
+          list.truncated = true;
+          break;
+        }
+        list.unshift(it);
+        if (stop && stop(it)) break;
+        id = it.previous_interaction_id || null;
+      }
+      return list;
+    },
+    // Whether `it` is, or came before, the interaction a cursor stands on. A
+    // turn that could not follow a stopped interaction skips it (_create), so
+    // the cursor's own may be missing from the chain.
+    _reached(it, cursor) {
+      const [id, base] = String(cursor || '').split('|');
+      if (!id) return false;
+      return it.id === id || !!(base && it.created && AgentsMode.tsOf(it.created) < AgentsMode.tsOf(base));
+    },
+    _chainEvents(S, list) {
+      const last = list[list.length - 1];
+      if (last && last.id === S.g.head && !(S.pump && S.pump.iid === last.id)) this._note(S, last);
+      // Totals, counted back from what was spent before the head.
+      const totals = new Map();
+      let after = S.g.cost || 0;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const own = this.centsOf(list[i].usage, S.g.model);
+        if (i === list.length - 1) totals.set(list[i].id, after + own);
+        else { totals.set(list[i].id, after); after = Math.max(0, after - own); }
+      }
+      const out = [];
+      for (const it of list) out.push(...this.eventsOf(S, it, totals.get(it.id)));
+      return out;
+    },
+    // The session's events from the cursor's interaction on (all of them
+    // without a cursor).
+    async listEvents(sid, cursor) {
+      const S = this.state(sid);
+      await this.refresh(S, 3000);
+      const list = await this.chain(S, cursor ? (it) => this._reached(it, cursor) : null);
+      const own = this.cursorId(cursor);
+      return this._chainEvents(S, list.filter((it) => !cursor || it.id === own || !this._reached(it, cursor)));
+    },
+    // What AgentsMode needs to pick a stored transcript up: the events of the
+    // latest turn at least, and everything since `cursor`; `fresh` marks the
+    // ones that may be new. `missed`: the chain does not
+    // tell where the cursor was, so `events` is the whole conversation.
+    async tail(sid, cursor) {
+      const S = this.state(sid);
+      await this.refresh(S);
+      const isTurn = (it) => this.inputsOf(S, it).some((s) => s.type === 'user_input' && !JSON.stringify(s).includes(this.CONTINUE));
+      let reached = false;
+      const list = await this.chain(S, cursor ? (it) => { reached = reached || this._reached(it, cursor); return reached && isTurn(it); } : null);
+      const at = list.findIndex((it) => it.id === this.cursorId(cursor));
+      // Older than the cursor: what comes before its own interaction in the
+      // chain or, when that is not part of it, what was created earlier.
+      const old = new Set(list.filter((it, i) => (at >= 0 ? i < at : cursor && this._reached(it, cursor))).map((it) => it.id));
+      const events = this._chainEvents(S, list);
+      for (const e of events) e.fresh = !old.has(e.iid);
+      return { events, truncated: list.truncated, missed: !!cursor && !reached && !list.truncated };
+    },
+
+    // ---- following the head ------------------------------------------------------
+    _emit(S, ev) {
+      if (S.sink) S.sink(ev);
+      else if (S.buffer.push(ev) > 5000) S.buffer.shift();
+    },
+    _emitAll(S, evs) { for (const ev of evs) this._emit(S, ev); },
+    _stopPump(S) {
+      const p = S.pump;
+      if (!p) return;
+      p.stopped = true;
+      S.pump = null;
+      try { p.ac.abort(); } catch {}
+    },
+
+    // Splits SSE text into its JSON events; returns the unfinished rest.
+    _frames(buf, out) {
+      const frames = buf.split(/\r?\n\r?\n/);
+      const rest = frames.pop();
+      for (const f of frames) {
+        const data = f.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
+        if (!data || data === '[DONE]') continue;
+        try { out.push(JSON.parse(data)); } catch { /* malformed frame */ }
+      }
+      return rest;
+    },
+    async _openStream(iid, signal) {
+      const url = `${API_BASE}/interactions/${encodeURIComponent(iid)}?stream=true`;
+      const headers = this.headers({ accept: 'text/event-stream' });
+      if (this._fetchOk !== false && typeof fetch === 'function') {
+        const res = await fetch(url, { headers, signal, credentials: 'omit' });
+        if (!res.ok || !res.body) throw this.httpError(res.status, await res.text());
+        return readerToTextChunks(res.body);
+      }
+      return gmStream({ method: 'GET', url, headers, signal, makeError: (status, text) => this.httpError(status, text) });
+    },
+
+    // Turns stream events into session events (emitted as they come).
+    // Returns a function that takes one and gives the finished interaction
+    // when it was the last. Text arrives as previews (event_start /
+    // event_delta) before the whole message, as in a Claude session.
+    _reader(S, p) {
+      const c = { iid: p.iid, base: p.base, m: 0, t: 0 };
+      const steps = new Map();
+      const outputs = [];
+      const emit = (evs) => this._emitAll(S, evs);
+      const preview = (id, text) => { if (text) this._emit(S, { type: 'event_delta', event_id: id, delta: { content: { text } } }); };
+      const close = (index) => {
+        const s = steps.get(index);
+        if (!s) return;
+        steps.delete(index);
+        if (s._args) {
+          try { s.arguments = JSON.parse(s._args); } catch { console.warn('[aicx] unreadable function arguments from Gemini:', s.name); }
+        }
+        delete s._args;
+        outputs.push(s);
+        if (s.type === 'function_call') S.names.set(s.id, s.name);
+        emit(this.stepEvents(c, s));
+      };
+      return (ev) => {
+        switch (ev && ev.event_type) {
+          case 'step.start': {
+            const s = Object.assign({}, ev.step);
+            steps.set(ev.index, s);
+            if (s.type === 'model_output') {
+              s.content = Array.isArray(s.content) ? s.content.slice() : [];
+              s._id = `${c.iid}:m${c.m}`;
+              this._emit(S, { type: 'event_start', event: { type: 'agent.message', id: s._id } });
+              for (const x of s.content) if (x && x.type === 'text') preview(s._id, x.text);
+            }
+            return null;
+          }
+          case 'step.delta': {
+            const s = steps.get(ev.index);
+            const d = ev.delta;
+            if (!s || !d) return null;
+            if (s.type === 'model_output') {
+              if (typeof d.text === 'string') { s.content.push({ type: 'text', text: d.text }); preview(s._id, d.text); }
+            } else if (d.type === 'arguments_delta') {
+              s._args = (s._args || '') + (d.arguments || '');
+            } else if (s.type !== 'thought') {
+              if (d.arguments && typeof d.arguments === 'object') s.arguments = Object.assign({}, s.arguments, d.arguments);
+              if (d.result !== undefined) s.result = typeof d.result === 'string' && typeof s.result === 'string' ? s.result + d.result : d.result;
+              if (d.is_error !== undefined) s.is_error = d.is_error;
+              for (const k of ['name', 'server_name']) if (d[k]) s[k] = d[k];
+            }
+            return null;
+          }
+          case 'step.stop':
+            close(ev.index);
+            if (ev.usage) {
+              S.spent = (S.g.cost || 0) + this.centsOf(ev.usage, S.g.model);
+              emit([this._event(c, 'session.usage', `${c.iid}:usage${ev.index}`, { usage: { list_cost: { amount: String(S.spent) } } })]);
+            }
+            return null;
+          case 'interaction.completed': {
+            for (const i of [...steps.keys()]) close(i);
+            const it = ev.interaction || {};
+            return Object.assign({}, it, { id: c.iid, status: it.status || 'completed', steps: outputs, created: p.base || it.created });
+          }
+          case 'error': {
+            // The stream's trouble, or the interaction's: reading the
+            // interaction tells.
+            const e = ev.error || {};
+            throw new Error(`Gemini Agents API: ${e.code || ''} ${e.message || ''}`.trim());
+          }
+          default:
+            return null; // interaction.created, status updates, events added later
+        }
+      };
+    },
+
+    // Follows interaction `iid` until it ends: over the stream its creation
+    // opened (`sse`) or a new one, with polling when that brings nothing (see
+    // the agentsTransport setting). A stream reopened replays from the start.
+    // One client at a time may stream an interaction; any other is refused and
+    // polls, which tells nothing before the end. `ended`: it is known to be
+    // over, so reading it once will do.
+    _startPump(S, iid, base, sse, ended = false) {
+      this._stopPump(S);
+      const transport = ended ? 'poll' : Store.settings.agentsTransport || 'auto';
+      const p = S.pump = { iid, base: base || '', stopped: false, ac: (sse && sse.ac) || new AbortController(), last: Date.now() };
+      S.status = 'in_progress';
+      const live = () => !p.stopped && S.pump === p;
+      const finish = async (it) => {
+        if (!live()) return;
+        this._stopPump(S);
+        await this._settle(S, it, p.base);
+      };
+      // Reads the interaction; true when that was the end of it.
+      p.check = async () => {
+        const it = await this.interaction(iid, { fresh: true });
+        if (!live()) return true;
+        if (this.isFinal(it.status)) {
+          this._emitAll(S, this.eventsOf(S, it).filter((e) => e.id !== `${iid}:end` && e.id !== `${iid}:usage`));
+          await finish(it);
+          return true;
+        }
+        this._emitAll(S, this.eventsOf(S, it));
+        return false;
+      };
+      const poll = async () => {
+        while (live()) {
+          try { if (await p.check()) return; } catch (e) {
+            if (!live()) return;
+            console.warn('[aicx] Gemini Agents poll failed:', e);
+            if (e.status === 404 || e.status === 401 || e.status === 403) { this._stopPump(S); this._fail(S, e); return; }
+          }
+          await this._sleep(1500);
+        }
+      };
+      const stream = async () => {
+        let failures = 0;
+        let busy = 0;
+        let chunks = sse ? sse.chunks : null;
+        let buf = sse ? sse.buf : '';
+        while (live()) {
+          let got = false;
+          try {
+            if (!chunks) { chunks = await this._openStream(iid, p.ac.signal); buf = ''; }
+            const read = this._reader(S, p);
+            const take = async (text) => {
+              const evs = [];
+              buf = this._frames(buf + text, evs);
+              for (const ev of evs) {
+                if (!live()) return true;
+                const end = read(ev);
+                if (end) { await finish(end); return true; }
+              }
+              return false;
+            };
+            if (buf && await take('')) return;
+            const it = chunks[Symbol.asyncIterator]();
+            while (live()) {
+              const { value, done } = await it.next();
+              if (done) break;
+              got = true;
+              p.last = Date.now();
+              if (await take(value)) { try { if (it.return) it.return(); } catch {} return; }
+            }
+          } catch (e) {
+            if (!live()) return;
+            // The page before a reload counts as connected for some seconds;
+            // another device for as long as it follows the run.
+            if (this.BUSY_RE.test((e && e.detail) || '') && busy++ < 6) got = true;
+            else console.warn('[aicx] Gemini Agents stream error:', e);
+          }
+          chunks = null;
+          if (!live()) return;
+          try { if (await p.check()) return; } catch (e) { console.warn('[aicx] Gemini Agents check failed:', e); }
+          failures = got ? 0 : failures + 1;
+          if (failures >= 2 && transport === 'auto') { poll(); return; }
+          await this._sleep(busy ? 2000 : 1000);
+        }
+      };
+      const watchdog = async () => {
+        while (live()) {
+          await this._sleep(3000);
+          if (live() && Date.now() - p.last > 12000) { try { if (await p.check()) return; } catch { /* next tick */ } }
+        }
+      };
+      if (transport === 'poll') poll();
+      else {
+        stream();
+        if (transport === 'auto') watchdog();
+      }
+    },
+
+    // The head interaction is over: say so and, when it was waiting for
+    // answers that are all here by now, start the next one.
+    async _settle(S, it, base) {
+      // A stream's last event has neither the errors nor the sandbox.
+      if ((it.status === 'failed' && !(it.errors || []).length) || (S.g.renewed && !S.g.env && !it.environment_id)) {
+        try {
+          const full = await this.interaction(it.id, { fresh: true });
+          it = Object.assign({}, it, { errors: full.errors, environment_id: full.environment_id });
+        } catch { /* told without them */ }
+      }
+      if (S.g.head !== it.id) return;
+      this._note(S, it);
+      S.g.up = now();
+      this._emitAll(S, this.endEvents({ iid: it.id, base: base || it.created || '' }, it, this.split(it).outputs, S.spent));
+      try { await this._flush(S); } catch (e) { this._fail(S, e); }
+    },
+    _fail(S, error) { this._emit(S, { type: 'aicx.error', error }); },
+    // An event of ours, not the API's.
+    _say(S, type, rest) {
+      this._emit(S, this._event({ iid: S.g.head || '', base: '' }, type, `${S.g.head || S.sid}:x${++S.n}`, rest));
+    },
+
+    // Feeds a run (AgentsMode._startFeed). `sending`: a turn is about to be
+    // sent, so there is nothing to catch up on. While `watching()`, another
+    // page drives the session and its next interactions are looked up.
+    startFeed(sid, state, q, { sending = false, watching = () => false } = {}) {
+      const S = this.state(sid);
+      let stopped = false;
+      const sink = (ev) => { if (!stopped) q.push(ev); };
+      const buffered = S.buffer.splice(0);
+      S.sink = sink;
+      if (!sending) for (const ev of buffered) sink(ev);
+      const pollOnce = async () => { for (const ev of await this.listEvents(sid, state.cursor)) sink(ev); };
+      const attach = async () => {
+        await pollOnce();
+        if (!stopped && !S.pump && S.status === 'in_progress') this._startPump(S, S.g.head, (await this.interaction(S.g.head)).created);
+      };
+      (async () => {
+        while (!sending && !stopped && !S.pump) {
+          try { await attach(); break; } catch (e) {
+            console.warn('[aicx] could not follow the Gemini agent yet:', e);
+            await this._sleep(3000);
+          }
+        }
+        while (!stopped) {
+          await this._sleep(3000);
+          if (stopped || !watching()) continue;
+          const head = S.g.head;
+          try {
+            await this.refresh(S);
+            if (S.g.head !== head) { this._stopPump(S); await attach(); }
+          } catch (e) { console.warn('[aicx] could not look the Gemini agent up:', e); }
+        }
+      })();
+      return {
+        // The interaction goes on without us.
+        stop: () => {
+          stopped = true;
+          if (S.sink === sink) { S.sink = null; this._stopPump(S); }
+        },
+        pollOnce
+      };
+    },
+
+    // ---- sending -----------------------------------------------------------------
+    // `defer`: the answers go with the user's next message instead of having
+    // the agent go on now. `history()`: the conversation so far as text, for
+    // when the server no longer has it.
+    async sendEvents(sid, events, { defer = false, history = null } = {}) {
+      const S = this.state(sid);
+      for (const ev of events) {
+        if (ev.type === 'user.custom_tool_result') {
+          S.results.set(ev.custom_tool_use_id, { text: this.textOf(ev.content), error: ev.is_error ? 'error' : '' });
+          if (!defer) await this._flush(S);
+        } else if (ev.type === 'user.interrupt') {
+          await this._interrupt(S);
+        } else if (ev.type === 'user.message') {
+          return this._sendMessage(S, ev.content, history);
+        }
+      }
+      return null;
+    },
+    _resultStep(S, id) {
+      const r = S.results.get(id) || { error: 'このツール呼び出しには応答できませんでした。必要ならもう一度呼び出してください。' };
+      const step = { type: 'function_result', call_id: id, result: r.text || JSON.stringify({ error: r.error }) };
+      if (S.names.get(id)) step.name = S.names.get(id);
+      if (r.error) step.is_error = true;
+      return step;
+    },
+    // Has the agent go on once every function it waits for is answered.
+    async _flush(S) {
+      if (S.stopped || S.creating) return;
+      if (S.status !== 'requires_action') return;
+      const ids = [...S.pending];
+      if (!ids.length || ids.some((id) => !S.results.has(id))) return;
+      if (S.g.budget && S.spent >= S.g.budget) {
+        this._say(S, 'session.status_idle', { stop_reason: { type: 'budget_reached' } });
+        return;
+      }
+      await this._create(S, ids.map((id) => this._resultStep(S, id)));
+    },
+    // Goes on after a stop at the cap: with the answers waiting, or by asking
+    // the agent to. False when it already did so too often in this turn.
+    async continueWork(sid) {
+      const S = this.state(sid);
+      if ((S.continues || 0) >= this.MAX_CONTINUES) return false;
+      S.continues = (S.continues || 0) + 1;
+      if (S.status === 'requires_action') { await this._flush(S); return true; }
+      await this._create(S, [{ type: 'user_input', content: [{ type: 'text', text: `${this.CONTINUE}\n費用を確認するため、作業を途中で一時停止していました。直前の作業の続きから再開してください。` }] }]);
+      return true;
+    },
+    async _interrupt(S) {
+      S.stopped = true;
+      if (S.creating) await S.creating.catch(() => {});
+      if (S.g.head && (S.status === 'in_progress' || !S.status)) {
+        const id = S.g.head;
+        const base = S.pump ? S.pump.base : '';
+        this._stopPump(S);
+        let stopped = false;
+        try {
+          await this._cancel(id);
+          stopped = true;
+        } finally {
+          // What it still said, and that it ended (or how it goes on).
+          if (S.g.head === id && !S.pump) this._startPump(S, id, base, null, stopped);
+        }
+      } else {
+        // It was waiting for us, so nothing on the server will say it ended.
+        this._say(S, 'session.status_idle', { stop_reason: { type: 'end_turn' } });
+      }
+    },
+    async _sendMessage(S, blocks, history) {
+      await this._sync(S);
+      if (S.status === 'in_progress') {
+        // Another page's run: the new message takes its place.
+        const id = S.g.head;
+        await this._cancel(id).catch((e) => console.warn('[aicx] could not cancel the running interaction:', e));
+        for (const t = Date.now(); Date.now() - t < this.CANCEL_WAIT_MS;) {
+          const it = await this.interaction(id, { fresh: true });
+          if (this.isFinal(it.status)) { this._stopPump(S); this._note(S, it); break; }
+          await this._sleep(1000);
+        }
+        if (S.status === 'in_progress') throw new Error('エージェントの前の処理がまだ終わっていません。少し待ってから送信してください。');
+      }
+      S.stopped = false;
+      S.continues = 0;
+      const input = [...S.pending].map((id) => this._resultStep(S, id));
+      input.push({ type: 'user_input', content: await this._userContent(S, blocks) });
+      const r = await this._create(S, input, history, blocks);
+      const ids = r.events.filter((e) => e.type === 'user.message').map((e) => e.id);
+      return { data: [{ id: ids[ids.length - 1] || null }], known: ids };
+    },
+    // A user turn's blocks (AgentsMode.composeContent) as Gemini content.
+    // Files other than images go into the sandbox, and the block naming the
+    // file says where.
+    async _userContent(S, blocks) {
+      const out = [];
+      for (const b of blocks || []) {
+        if (b.type === 'text') { out.push({ type: 'text', text: b.text }); continue; }
+        const src = b.source || {};
+        if (b.type === 'image') { out.push({ type: 'image', mime_type: src.media_type, data: src.data }); continue; }
+        const head = out[out.length - 1];
+        const name = head ? head.text.slice(AgentsMode.HDR.attach.length).replace(/\][\s\S]*$/, '') : 'file';
+        let note;
+        try {
+          const path = `${this.UPLOADS_DIR}${Date.now().toString(36)}-${name.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(-80)}`;
+          await this.uploadFile(S, path, src.data, src.media_type);
+          note = `(サンドボックスの ${path} に保存した。内容は Python などで読み取る)`;
+        } catch (e) {
+          console.warn('[aicx] could not upload an attachment to the sandbox:', e);
+          note = '(サンドボックスに保存できなかったため、内容は送信できていません)';
+        }
+        if (head) head.text += `\n${note}`; else out.push({ type: 'text', text: note });
+      }
+      return out;
+    },
+
+    // Creates the next interaction and follows it. What the server has lost
+    // meanwhile is made up for, one thing per try:
+    //   - the interactions past their retention: a new chain that starts with
+    //     `history()`;
+    //   - the sandbox, unused for 7 days: a new one, and the agent is told;
+    //   - an interaction that was stopped or failed and can't be followed:
+    //     the one before it is, with what the user (or a tool) had said to
+    //     the lost one said again.
+    // `turn`: the blocks of the user's message, when it is one.
+    _create(S, input, history = null, turn = null) {
+      if (S.creating) return S.creating.catch(() => {}).then(() => this._create(S, input, history, turn));
+      const run = this._createNow(S, input, history, turn);
+      S.creating = run;
+      const done = () => { if (S.creating === run) S.creating = null; };
+      run.then(done, done);
+      return run;
+    },
+    async _createNow(S, input, history, turn) {
+      const g = S.g;
+      await this._sync(S);
+      await this._cap(S);
+      let prev = S.status === 'expired' ? null : g.head;
+      let steps = input;
+      let renew = false;
+      let nameEnv = g.renewed;
+      let r;
+      for (let attempt = 0; ; attempt++) {
+        const H = AgentsMode.HDR;
+        const extra = [];
+        if (!prev && history) {
+          const t = history();
+          if (t) extra.push({ type: 'text', text: `${H.history}\n${t}` });
+        }
+        if (renew) extra.push({ type: 'text', text: `${H.state}\n前のサンドボックスは保存期限が切れて削除され、新しいものに替わった。以前に作ったファイルと追加したパッケージは残っていない。` });
+        // Without the interaction that asked for them, answers mean nothing.
+        let sent = prev ? steps : steps.filter((s) => s.type === 'user_input');
+        if (!sent.length) sent = [{ type: 'user_input', content: [{ type: 'text', text: this.CONTINUE }] }];
+        if (extra.length) sent = sent.map((s, i) => (i === sent.length - 1 && s.type === 'user_input' ? Object.assign({}, s, { content: extra.concat(s.content) }) : s));
+        const body = { agent: S.sid, input: sent, background: true, store: true };
+        if (prev) body.previous_interaction_id = prev;
+        if (renew) body.environment = this.environmentConfig();
+        else if (nameEnv && g.env) body.environment = g.env;
+        try {
+          r = await this._post(S, body);
+          steps = sent;
+          break;
+        } catch (e) {
+          if (attempt >= 5 || ![400, 404, 409].includes(e.status)) throw e;
+          const gone = (x) => { if (x.status === 404) return null; throw x; };
+          let before = null;
+          if (prev) {
+            before = await this.interaction(prev, { fresh: true }).catch(gone);
+            if (!before) { prev = null; continue; }
+          }
+          if (!renew && g.env) {
+            const env = await this.request('GET', `/environments/${encodeURIComponent(g.env)}`).catch(gone);
+            if (!env || env.status === 'expired') { renew = true; continue; }
+          }
+          if (before && (before.status === 'cancelled' || before.status === 'failed')) {
+            steps = this.inputsOf(S, before).concat(steps);
+            prev = before.previous_interaction_id || null;
+            continue;
+          }
+          // The docs disagree on whether a follow-up has to name the sandbox.
+          if (!nameEnv && g.env && /environment/i.test(e.detail || '')) { nameEnv = true; continue; }
+          throw e;
+        }
+      }
+      g.cost = S.spent || g.cost || 0;
+      g.head = r.iid;
+      g.seq = (g.seq || 0) + 1;
+      g.up = now();
+      if (renew) { g.renewed = true; g.env = r.env || null; }
+      if (turn) this.addTurn(S, r.iid, turn);
+      S.synced = r.iid;
+      S.status = 'in_progress';
+      S.pending = new Set();
+      S.results.clear();
+      this.saveCatalog(S);
+      const c = { iid: r.iid, base: r.created || '' };
+      const events = this.inputEvents(c, steps);
+      this._emitAll(S, events);
+      this._emit(S, this._event(c, 'session.status_running', `${r.iid}:run`));
+      if (renew) this._say(S, 'aicx.note', { text: 'サンドボックスの保存期限 (最後に使ってから 7 日) が切れたため、新しいサンドボックスで続けます。以前のファイルは引き継がれません。' });
+      this._startPump(S, r.iid, c.base, r.sse);
+      return { iid: r.iid, events };
+    },
+    // Posts an interaction; resolves once it has an id. It is created
+    // streaming where fetch works (a stream opened later may get its events
+    // late); a page that goes away leaves it running, `background` sees to it.
+    async _post(S, body) {
+      if (this._fetchOk === undefined) await this.request('GET', `/agents/${encodeURIComponent(S.sid)}`);
+      if (Store.settings.agentsTransport === 'poll' || !this._fetchOk) {
+        const it = await this.request('POST', '/interactions', body);
+        if (!it || !it.id) throw new Error('Gemini Agents API: インタラクションを開始できませんでした。');
+        return { iid: it.id, env: it.environment_id, created: it.created };
+      }
+      const ac = new AbortController();
+      let res;
+      try {
+        res = await fetch(`${API_BASE}/interactions`, {
+          method: 'POST', credentials: 'omit', signal: ac.signal,
+          headers: this.headers({ 'content-type': 'application/json', accept: 'text/event-stream' }),
+          body: JSON.stringify(Object.assign({ stream: true }, body))
+        });
+      } catch (e) {
+        // Not tried again: it may have got through, and would run twice.
+        throw new Error(`Gemini Agents API への送信中に接続が切れました (${(e && e.message) || e})。`);
+      }
+      if (!res.ok || !res.body) throw this.httpError(res.status, await res.text());
+      const chunks = readerToTextChunks(res.body);
+      let buf = '';
+      while (true) {
+        const { value, done } = await chunks.next();
+        const evs = [];
+        // Frames are left in `buf`: the pump reads the stream from its start.
+        this._frames(done ? `${buf}\n\n` : (buf += value), evs);
+        const first = evs.find((ev) => (ev.interaction && ev.interaction.id) || ev.interaction_id);
+        if (first) {
+          const it = first.interaction || {};
+          return { iid: it.id || first.interaction_id, env: it.environment_id, created: it.created, sse: { chunks, buf, ac } };
+        }
+        const bad = evs.find((ev) => ev.event_type === 'error');
+        if (bad) {
+          const code = String((bad.error && bad.error.code) || '');
+          const status = /not_found/.test(code) ? 404 : /invalid|precondition|unknown/.test(code) ? 400 : /limit|quota|too_many/.test(code) ? 429 : 500;
+          throw this.httpError(status, JSON.stringify(bad));
+        }
+        if (done) throw new Error('Gemini Agents API: 応答が途中で終わりました。');
+      }
+    },
+
+    // ---- files ---------------------------------------------------------------------
+    // A file of a sandbox is named by `genv:<environment>:<path>`.
+    _filePath(env, path) {
+      const rel = String(path).replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+      return `/environments/${encodeURIComponent(env)}/files/${rel}`;
+    },
+    // The file the agent saved at `path`. The API reads a snapshot, which may
+    // lag a little behind the agent. A request takes seconds, so instead of
+    // looking the file up it is downloaded right away, for the downloadFile
+    // that follows.
+    _ahead: new Map(),
+    async findFile(sid, path) {
+      const S = this.state(sid);
+      if (!S.g.env) await this.refresh(S);
+      // A new sandbox's id is known once the interaction that made it is read.
+      if (!S.g.env && S.g.head) S.g.env = (await this.interaction(S.g.head, { fresh: true })).environment_id || null;
+      if (!S.g.env) return null;
+      for (const wait of [0, 1000, 1500, 2000, 3000, 4000]) {
+        if (wait) await this._sleep(wait);
+        try {
+          const id = `${this.FILE_PREFIX}${S.g.env}:${path}`;
+          this._ahead.clear();
+          this._ahead.set(id, await this._download(id));
+          return { id, filename: path };
+        } catch (e) {
+          if (e.status !== 404) throw e;
+        }
+      }
+      return null;
+    },
+    async downloadFile(id, opts) {
+      const have = this._ahead.get(id);
+      this._ahead.delete(id);
+      return have || this._download(id, opts);
+    },
+    async _download(id, { signal } = {}) {
+      const rest = String(id).slice(this.FILE_PREFIX.length);
+      const at = rest.indexOf(':');
+      const r = await this._send('GET', `${API_BASE}${this._filePath(rest.slice(0, at), rest.slice(at + 1))}?alt=media`, { signal, bytes: true });
+      if (r.status >= 200 && r.status < 300 && r.bytes) return r.bytes;
+      if (r.status === 404) throw Object.assign(new Error('サンドボックスのファイルが見つかりません (サンドボックスは最後に使ってから 7 日で削除されます)。'), { status: 404 });
+      throw this.httpError(r.status, r.text);
+    },
+    async uploadFile(S, path, base64, mime) {
+      if (!S.g.env) await this.refresh(S);
+      if (!S.g.env) throw new Error('サンドボックスがまだありません。');
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const url = `${API_BASE.replace('/v1beta', '/upload/v1beta')}${this._filePath(S.g.env, path)}?overwrite=true`;
+      const r = await this._send('PUT', url, { body: new Blob([bytes], { type: mime }), headers: { 'content-type': mime || 'application/octet-stream' } });
+      if (r.status < 200 || r.status >= 300) throw this.httpError(r.status, r.text);
+    }
+  };
+
+  // The client that serves a session, a file or a model.
+  const AgentsClient = {
+    of(sid) { return GeminiAgentsAPI.owns(sid) ? GeminiAgentsAPI : AgentsAPI; },
+    ofFile(id) { return GeminiAgentsAPI.ownsFile(id) ? GeminiAgentsAPI : AgentsAPI; },
+    ofModel(id) { return /^gemini-/i.test(String(id || '')) ? GeminiAgentsAPI : AgentsAPI; }
+  };
+
+  // =========================================================================
   // 5. Cloud storage (Cloudflare Worker: D1 + R2)
   // =========================================================================
   //
@@ -2341,8 +3609,9 @@
   //     own conversations; the same token on another device shares them.
   //   - The Worker keeps the newest copy (by updatedAt): a tab holding an
   //     older one gets 409 and drops its copy back to a stub.
-  // Agents API conversations already live in their sessions and stay as
-  // they are.
+  // Claude Agents API conversations already live in their sessions and stay
+  // as they are. Gemini's sessions do not last, so those conversations are
+  // kept here like any other.
   const Cloud = {
     TOKEN_KEY: 'cloudToken',
     DELETES_KEY: 'cloudDeletes',
@@ -2416,6 +3685,7 @@
       Store.settings.cloudUrl = base;
       Store.settings.cloudUser = { id: user.id, name: user.name };
       await Store.saveSettings();
+      RemoteHistory.reset();
       this._items.clear();
       this._at.clear();
       // Settings follow the account: the first sync takes the Worker's.
@@ -2441,6 +3711,7 @@
       this._token = '';
       Store.settings.cloudUser = null;
       await Store.saveSettings();
+      RemoteHistory.reset();
       await SettingsSync.reset();
       this._items.clear();
       this._at.clear();
@@ -2598,7 +3869,7 @@
           await this.sendDeletes();
           for (const [host, d] of Object.entries(Store.domains)) {
             for (const c of [...((d && d.conversations) || [])]) {
-              if (!c || !c.id || AgentsMode.isRemote(c) || c._remoteOnly || this.isClean(c)) continue;
+              if (!c || !c.id || AgentsMode.catalogOnly(c) || c._remoteOnly || this.isClean(c)) continue;
               const r = await this.upload(host, c);
               if (r === 'ok') n++;
               changed++;
@@ -2679,7 +3950,7 @@
     // deletion made offline still happens on a later pass.
     async forget(convs) {
       if (!this.enabled()) return;
-      const ids = (convs || []).filter((c) => c && c.id && !AgentsMode.isRemote(c)).map((c) => c.id);
+      const ids = (convs || []).filter((c) => c && c.id && !AgentsMode.catalogOnly(c)).map((c) => c.id);
       if (!ids.length) return;
       for (const [host, list] of this._items) this._items.set(host, list.filter((m) => !ids.includes(m.id)));
       const queued = (await KV.get(this.DELETES_KEY, [])) || [];
@@ -2729,7 +4000,7 @@
     pendingCount() {
       let n = 0;
       for (const d of Object.values(Store.domains)) {
-        for (const c of (d && d.conversations) || []) if (c && !AgentsMode.isRemote(c) && !c._remoteOnly && !this.isClean(c)) n++;
+        for (const c of (d && d.conversations) || []) if (c && !AgentsMode.catalogOnly(c) && !c._remoteOnly && !this.isClean(c)) n++;
       }
       return n;
     }
@@ -5022,13 +6293,19 @@ textarea { resize: none; }
         switch (tool) {
           case 'web_search': return `Web 検索: ${a.query || ''}`;
           case 'web_fetch':  return `URL を取得: ${a.url || ''}`;
-          case 'bash':  return `サンドボックス: ${String(a.command || '').replace(/\s+/g, ' ').slice(0, 120)}`;
+          case 'bash':
+          case 'python': return `サンドボックス: ${String(a.command || '').replace(/\s+/g, ' ').slice(0, 120)}`;
           case 'write': return `サンドボックス: ファイルを書き込み ${path}`;
           case 'edit':  return `サンドボックス: ファイルを編集 ${path}`;
           case 'read':  return `サンドボックス: ファイルを読み込み ${path}`;
           case 'glob':
           case 'grep':  return `サンドボックス: 検索 ${a.pattern || ''}`;
-          default:      return `サンドボックス: ${tool}`;
+          default: {
+            // Gemini's file tools (view_file, write_to_file, …): show the
+            // argument that names the file, whatever it is called.
+            const key = Object.keys(a).find((k) => typeof a[k] === 'string' && /path|file|dir|query|pattern/i.test(k) && !/content/i.test(k));
+            return `サンドボックス: ${tool}${key ? ` ${a[key].slice(0, 120)}` : ''}`;
+          }
         }
       }
       switch (call.name) {
@@ -6516,7 +7793,7 @@ textarea { resize: none; }
   };
 
   // =========================================================================
-  // 12.6b Agents API mode (Claude Managed Agents)
+  // 12.6b Agents API mode (Claude Managed Agents / Gemini managed agents)
   // =========================================================================
   //
   // A UserScript chat created while "Agents API" is enabled runs as a Managed
@@ -6541,6 +7818,12 @@ textarea { resize: none; }
   // (or another tab / device drives it), opening the conversation again
   // reopens the SSE feed and follows the run live (resume(); which page
   // answers the session's requests is settled by AgentsLive).
+  //
+  // With a Gemini model the same goes for Google's managed agents:
+  // GeminiAgentsAPI makes them look like sessions, and `AgentsClient` picks
+  // the client by session id, file id or model. What differs is kept in the
+  // `gemini…` members here: the prompts and tools (another sandbox), and how
+  // a stored transcript is brought up to date (loadGeminiTranscript).
   const AgentsMode = {
     AGENT_NAME: 'AI Chat Overlay — UserScript',
     SANDBOX_PROMPT: `## 実行環境 (Agents API)
@@ -6652,19 +7935,148 @@ textarea { resize: none; }
   - scripts_blocked のとき (スクリプトがまったく動かない) は、Canvas / WebGL と Blob への変換も使えない。スタイルは <style> に書く。図はサンドボックスの Chromium で描いて高解像度の画像 (PNG / WebP) に書き出し、data: URI を img の src に直接書いて埋め込む。
 - 表示した HTML は、ユーザーが設定画面の「アーティファクト」からいつでも開き直せる。ほかの人に見せたいと言われたら、チャットに残るカードの「共有」ボタン (同じ同期サーバーのユーザーに共有して URL を作る) を案内する。共有の操作はユーザーが行う。`,
 
+    // ---- Gemini ---------------------------------------------------------------
+    // The same instructions for Gemini's sandbox. The long ones (what the
+    // sandbox has, how to make HTML) go in as its AGENTS.md rather than in the
+    // agent's system prompt, which every listing of the agents repeats.
+    GEMINI_SANDBOX_PROMPT: `## 実行環境 (Agents API)
+- あなたは Google のクラウド上のサンドボックス (Ubuntu / Node.js 22 / Python 3.12) でコマンドの実行 (code_execution) とファイル操作を使える。サンドボックスはユーザーのブラウザとは別のマシンで、ユーザーのログイン状態や Cookie は無い。
+- Web 検索 (google_search) と URL の取得 (url_context) も使える。ライブラリや API の仕様、サイトの公開情報を調べるときに使う。
+- ユーザーが開いているページの調査には、関数 (get_page_info / query_selector / get_page_html / fetch_resource / run_snippet / pick_element / ask_user_choice / request_existing_userscript) を使う。サンドボックスや url_context からユーザーのタブは操作できず、ユーザーと同じ見え方になるとも限らない。
+- 各ユーザーメッセージの先頭に、送信時点でユーザーが開いているページの URL・タイトル・推奨 @match が付いている。
+- 作成したスクリプトは /workspace に保存し、\`node --check\` で構文を確認する。ESLint と eslint-plugin-userscripts で、未定義の変数やメタデータの誤りも確認できる (setup.sh の check)。
+- 公開ページは Playwright の Chromium (setup.sh の browser) で開いてスクリプトを注入し、動作を確認する。GM_* API を使うスクリプトは簡単なスタブを用意して確認する。
+- ログインが必要なページや、サンドボックスから見え方が異なるページ (ボット対策・地域差など) は、run_snippet でユーザーのブラウザ上の挙動を確認する。
+- 確認が済んだら output_userscript でスクリプトを提出する。チャット本文にスクリプト全文を貼らない。
+- 画像 (動作確認のスクリーンショットなど) をユーザーに見せると分かりやすいときは、/workspace/outputs/ に保存してから show_image にそのパスを渡す。画像はユーザーのチャット画面に表示される。
+- 確認結果のレポートなど、HTML で見せると分かりやすいものは show_html でユーザーのページの上に表示できる。
+- 確認できなかった点があれば、最後の説明で正直に伝える。`,
+    GEMINI_CHAT_PROMPT: `## 実行環境 (Agents API)
+- ユーザーはブラウザで Web ページを見ながら、このチャットであなたと会話している。
+- ユーザーメッセージの前に、ページの内容・ページで選択しているテキスト・添付ファイルが [見出し] 付きのブロックとして付くことがある。最後のブロックがユーザーの入力したメッセージ。
+- Web 検索 (google_search) と URL の取得 (url_context) を使える。最新の情報や、共有されたページの内容だけでは分からないことを調べるときに使う。
+- Google のクラウド上のサンドボックス (Ubuntu / Node.js / Python) でコマンドの実行 (code_execution) とファイル操作も使える。計算、データの集計・変換、コードの実行や確認に使う。サンドボックスはユーザーのブラウザとは別のマシンで、ユーザーのログイン状態や Cookie は無く、ユーザーのタブも操作できない。
+- 会話や質問に答えるだけなら、サンドボックスは使わずにそのまま答える。作業の報告ではなく、回答そのものをメッセージに書く。
+- 画像を見せると分かりやすいときは show_image でユーザーのチャット画面に表示できる。サンドボックスで作った画像 (グラフなど) は /workspace/outputs/ に保存してから path に、Web 上の画像は URL を url に渡す。
+- 操作できるグラフ・図解・表・計算ツール・小さなアプリなど、HTML で見せると分かりやすいときは、HTML を書いて show_html でユーザーのページの上に画面いっぱいに表示できる。`,
+
+    // Gemini's sandbox takes no package list, and installing everything for
+    // every conversation would hold up its first answer: a script in the
+    // sandbox installs a group when the agent needs it.
+    GEMINI_SETUP_PATH: '/workspace/.aicx/setup.sh',
+    GEMINI_SETUP: {
+      check: { npm: ['esbuild', 'typescript', 'eslint', 'eslint-plugin-userscripts', 'jsdom'], about: 'スクリプトの構文・メタデータの確認とまとめ' },
+      html: { npm: ['esbuild', 'tailwindcss@4.3.5', '@tailwindcss/cli@4.3.5'], about: 'HTML への CSS / JavaScript の埋め込み' },
+      draw: { npm: ['three', 'd3', 'echarts'], about: '図・グラフのライブラリ' },
+      browser: { npm: ['playwright'], about: 'Playwright + Chromium と日本語・絵文字のフォント (スクリーンショット・動作確認)' },
+      python: { pip: ['matplotlib', 'pillow', 'lxml', 'fonttools', 'brotli', 'pypdf'], about: 'グラフ・画像・HTML / フォント・PDF の処理' }
+    },
+    geminiSetupScript() {
+      const cases = Object.entries(this.GEMINI_SETUP).map(([name, g]) => {
+        const steps = [];
+        if (g.npm) steps.push(`npm_add ${g.npm.join(' ')}`);
+        if (g.pip) steps.push(`pip_add ${g.pip.join(' ')}`);
+        if (name === 'browser') steps.push('browser', 'fonts');
+        return `    ${name}) ${steps.join(' && ')} ;;`;
+      });
+      return `#!/bin/bash
+# AI Chat Overlay: installs what a task needs. bash setup.sh <group>...
+D=/workspace/.aicx/npm
+mkdir -p "$D"
+if [ "$(id -u)" = 0 ]; then ROOT=""; elif sudo -n true 2>/dev/null; then ROOT="sudo -n"; else ROOT=none; fi
+npm_add() { npm install --prefix "$D" --no-fund --no-audit --loglevel=error "$@"; }
+pip_add() { pip install -q "$@" 2>/dev/null || pip install -q --break-system-packages "$@"; }
+browser() {
+  if [ "$ROOT" != none ]; then "$D/node_modules/.bin/playwright" install --with-deps chromium && return 0; fi
+  "$D/node_modules/.bin/playwright" install chromium
+}
+fonts() {
+  fc-list 2>/dev/null | grep -qi 'noto.*cjk' && return 0
+  if [ "$ROOT" != none ]; then
+    $ROOT apt-get update -qq && $ROOT apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji && return 0
+  fi
+  echo "fonts: could not install the Japanese fonts" >&2
+  return 0
+}
+status=0
+for g in "$@"; do
+  case "$g" in
+${cases.join('\n')}
+    *) echo "unknown group: $g" >&2; false ;;
+  esac && echo "ok: $g" || { echo "failed: $g" >&2; status=1; }
+done
+exit $status
+`;
+    },
+    geminiEnvPrompt() {
+      const names = (list) => (list || []).map((x) => x.replace(/(.)@.*$/, '$1'));
+      const groups = Object.entries(this.GEMINI_SETUP)
+        .map(([k, g]) => `  - ${k}: ${g.about} (${names(g.npm).concat(names(g.pip)).join(' / ')})`).join('\n');
+      return `## サンドボックスで使えるもの
+- 最初から入っているもの: Node.js 22 (npm) / Python 3.12 (pip・NumPy・pandas・requests・BeautifulSoup) / curl / wget / git / jq / ripgrep。
+- それ以外は最初は入っていない。必要になったときに、必要なグループだけを \`bash ${this.GEMINI_SETUP_PATH} <グループ>...\` で入れる。一度入れたものは、この会話の間は残る。
+${groups}
+- npm のパッケージは /workspace/.aicx/npm に入る。require・バンドルするときは \`export NODE_PATH=/workspace/.aicx/npm/node_modules\` を先に実行し、コマンドは /workspace/.aicx/npm/node_modules/.bin/ のものを使う。NODE_PATH は ES モジュールの import には効かないので、Node で直接動かすスクリプトは CommonJS (.cjs) で書く。
+- グループにないものは npm や pip で入れてよい。入れられなかったときは、使えるもので代わりの方法をとり、確認できなかったことを伝える。`;
+    },
+    // Text written for Claude's sandbox and tools, in Gemini's terms.
+    forGemini(text) {
+      return text.split(this.OUTPUTS_DIR).join(GeminiAgentsAPI.OUTPUTS_DIR)
+        .replace(/web_search/g, 'google_search')
+        .replace(/web_fetch/g, 'url_context')
+        .replace(/read で/g, 'ファイルを開いて')
+        .replace(/カスタムツール/g, '関数');
+    },
+    geminiSystemPrompt(kind, host) {
+      if (kind === 'chat') return `${Store.resolveSystemPrompt(host) || DEFAULT_SETTINGS.globalSystemPrompt}\n\n${this.GEMINI_CHAT_PROMPT}`;
+      const custom = Store.settings.userscriptSystemPrompt;
+      return `${(custom && custom.trim()) || UserScriptMode.DEFAULT_SYSTEM_PROMPT}\n\n${this.GEMINI_SANDBOX_PROMPT}`;
+    },
+    // The files every new Gemini sandbox starts with.
+    geminiSources() {
+      return [
+        { type: 'inline', target: '.agents/AGENTS.md', content: `${this.geminiEnvPrompt()}\n\n${this.forGemini(this.HTML_PROMPT)}\n` },
+        { type: 'inline', target: this.GEMINI_SETUP_PATH, content: this.geminiSetupScript() },
+        // Makes the directory.
+        { type: 'inline', target: `${GeminiAgentsAPI.OUTPUTS_DIR}.keep`, content: 'outputs\n' }
+      ];
+    },
+    geminiTools(kind) {
+      const own = this.toolsOf(kind).filter((t) => t.type === 'custom').map((t) => ({
+        type: 'function', name: t.name, description: t.description, parameters: t.input_schema
+      }));
+      return [{ type: 'code_execution' }, { type: 'google_search' }, { type: 'url_context' }, ...JSON.parse(this.forGemini(JSON.stringify(own)))];
+    },
+    // Whether this page runs a function (as opposed to the sandbox's own).
+    isOwnTool(name) {
+      if (!this._ownTools) this._ownTools = new Set(this.tools().map((t) => t.name).filter(Boolean));
+      return this._ownTools.has(name);
+    },
+
     enabled() { return !!Store.settings.agentsEnabled; },
-    // Plain chats run on the Agents API when the user switched it on and the
-    // selected model can (a Claude model Managed Agents runs, and
-    // GM_xmlhttpRequest to reach the API). Otherwise Claude chats use the
-    // Messages API, stored locally; Gemini chats never use the Agents API.
+    // Whether a conversation (or a fresh panel) runs, or would run, on Gemini.
+    // A session says itself whose it is (old Claude entries carry no model).
+    isGemini(conv, mode) {
+      const sid = conv && conv.agent && conv.agent.sessionId;
+      return (sid ? AgentsClient.of(sid) : AgentsClient.ofModel(this.modelOf(conv, mode))) === GeminiAgentsAPI;
+    },
+    // Plain chats run on the Agents API when the user switched it on for the
+    // selected model's provider and the model can. Otherwise they use the
+    // Messages API / generateContent, stored locally.
     chatAvailable() {
       const model = Store.settings.model || '';
-      return Providers.of(model) === 'anthropic' && this.supportsModel(model) && AgentsAPI.available();
+      return this.supportsModel(model) && AgentsClient.ofModel(model).available();
     },
-    chatEnabled() { return !!Store.settings.agentsChatEnabled && this.chatAvailable(); },
-    // Managed Agents runs Claude 4.5 and later. Older ids (Claude 2 / 3,
-    // Opus / Sonnet 4 and Opus 4.1) keep using the Messages API.
+    // The setting that switches it on, per provider.
+    chatSetting(model = Store.settings.model || '') {
+      return AgentsClient.ofModel(model) === GeminiAgentsAPI ? 'agentsGeminiChatEnabled' : 'agentsChatEnabled';
+    },
+    chatEnabled() { return !!Store.settings[this.chatSetting()] && this.chatAvailable(); },
+    // Managed Agents runs Claude 4.5 and later; older ids (Claude 2 / 3,
+    // Opus / Sonnet 4 and Opus 4.1) keep using the Messages API. Gemini's
+    // agent runs the models it lists.
     supportsModel(id) {
+      if (Providers.of(id) === 'gemini') return GeminiAgentsAPI.supportsModel(id);
       return !/^claude-(instant|2|3)/i.test(id) && !/^claude-(opus|sonnet)-4(-1)?(-\d{8})?$/i.test(id);
     },
 
@@ -6693,9 +8105,31 @@ textarea { resize: none; }
     // fetched when the conversation is opened. Older ones keep their stored
     // transcript.
     isRemote(conv) { return !!(conv && conv.remote && conv.engine === 'agents'); },
+    // Of those, the ones whose transcript is only there: Claude's. Gemini
+    // deletes interactions after a while (1 day on the free tier), so those
+    // conversations are stored here (and in the storage Worker) like local
+    // ones, and brought up to date from the server when opened.
+    catalogOnly(conv) { return this.isRemote(conv) && !this.isGemini(conv); },
+
+    // Sessions belong to the API key's workspace (Claude) or project
+    // (Gemini), so people sharing one see each other's. Each session
+    // therefore carries the id of the storage Worker's user who made it;
+    // '' when not signed in, and then none is written.
+    ownerId() { return (Store.settings.cloudUser && Store.settings.cloudUser.id) || ''; },
+    // Whose an Agents conversation of the local history is: 'mine', 'other'
+    // or 'unknown'. One started here has the page it was started on; one
+    // opened from the server's list does not, and before sessions carried an
+    // owner that list had everybody's.
+    ownership(conv) {
+      if (!conv || !conv.agent || conv.pageUrl) return 'mine';
+      const owner = conv.agent.owner;
+      const me = this.ownerId();
+      if (!owner || !me) return 'unknown';
+      return owner === me ? 'mine' : 'other';
+    },
 
     models() {
-      const list = AGENTS_MODELS.slice();
+      const list = AGENTS_MODELS.concat(GEMINI_AGENT_MODELS.map(({ id, display }) => ({ id, display })));
       for (const m of Store.settings.addedModels || []) {
         if (m && /^claude-/.test(m.id) && !list.some((x) => x.id === m.id)) list.push({ id: m.id, display: m.display || m.id });
       }
@@ -6717,6 +8151,7 @@ textarea { resize: none; }
     },
     effortOf(conv, mode) {
       if (conv && conv.agent && conv.agent.model) return conv.agent.effort || '';
+      if (this.isGemini(conv, mode)) return ''; // its agent takes none
       if (this.kindOf(conv, mode) === 'chat') {
         const model = Store.settings.model || '';
         return Providers.resolveEffort(Providers.defaultEffort(model), Providers.effortLevels(model));
@@ -6724,6 +8159,10 @@ textarea { resize: none; }
       return Store.settings.agentsEffort || DEFAULT_SETTINGS.agentsEffort;
     },
     effortLabel(effort) { return effort ? `effort ${effort}` : 'effort 既定'; },
+    // "model / effort", leaving out the effort for Gemini's agent.
+    specLabel(model, effort) {
+      return AgentsClient.ofModel(model) === GeminiAgentsAPI ? model : `${model} / ${this.effortLabel(effort)}`;
+    },
 
     rate() {
       const r = Number(Store.settings.agentsJpyPerUsd);
@@ -7066,11 +8505,26 @@ textarea { resize: none; }
     },
 
     // `host` and `kind` go into the session's metadata so the conversation
-    // can be listed (and reopened) on other devices. Plain chats also get
-    // the domain's system prompt, and their tools are always set here (the
-    // shared chat agent may have been written by another copy).
+    // can be listed (and reopened) on its owner's other devices. Plain chats
+    // also get the domain's system prompt, and their tools are always set
+    // here (the shared chat agent may have been written by another copy).
     async createSession(conv, { host } = {}) {
       const kind = this.kindOf(conv);
+      const owner = this.ownerId();
+      conv.agent.owner = owner || undefined;
+      if (this.isGemini(conv)) {
+        const st = conv.agent;
+        if (!st.nextId) {
+          st.nextId = GeminiAgentsAPI.newId();
+          Store.upsertConversation(host, conv);
+          await Store.saveDomains();
+        }
+        return GeminiAgentsAPI.createSession({
+          id: st.nextId, kind, host, conv: conv.id, owner, title: (conv.title || '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim(),
+          model: this.modelOf(conv), budget: conv.agent.budgetCents,
+          system: this.geminiSystemPrompt(kind, host), tools: this.geminiTools(kind)
+        });
+      }
       const create = async () => {
         const agent = await this.ensureAgent(kind);
         const envId = await this.ensureEnvironment();
@@ -7090,7 +8544,7 @@ textarea { resize: none; }
           // in titles, and conv.title is the first line(s) the user typed.
           title: (conv.title || '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) || (kind === 'chat' ? 'チャット' : 'UserScript'),
           budget: { type: 'limit', max_list_cost: { amount: String(conv.agent.budgetCents), currency: 'USD' } },
-          metadata: { app: AGENTS_APP, kind, host: host || '', conversation: conv.id }
+          metadata: Object.assign({ app: AGENTS_APP, kind, host: host || '', conversation: conv.id }, owner ? { owner } : {})
         });
       };
       try {
@@ -7108,21 +8562,37 @@ textarea { resize: none; }
 
     // Deletes the sessions of conversations being removed (user delete,
     // retention sweep, bulk wipe). Fire-and-forget: a failure only leaves a
-    // session behind, which costs nothing while idle.
+    // session behind, which costs nothing while idle. A session that is, or
+    // may be, someone else's stays: only this device's entry goes.
     forget(convs) {
       for (const c of convs || []) {
-        const sid = c && c.agent && c.agent.sessionId;
+        const sid = this.sessionIdOf(c);
         if (!sid) continue;
-        c.agent.sessionId = null;
+        const mine = this.ownership(c) === 'mine';
+        if (c.agent) { c.agent.sessionId = null; delete c.agent.nextId; }
         AgentsLive.drop(c.id);
+        if (!mine) continue;
+        RemoteHistory.dropSession(sid);
         this.deleteSessionFiles(sid).finally(() => this.deleteSession(sid));
       }
+    },
+    // A conversation's session. One known only as an entry of the storage
+    // Worker's list does not say; the agents listed from Google's side do.
+    sessionIdOf(c) {
+      if (!c) return null;
+      if (c.agent) return c.agent.sessionId || c.agent.nextId || null;
+      for (const [, list] of RemoteHistory.all()) {
+        const hit = list.find((x) => x.id === c.id);
+        if (hit) return hit.agent.sessionId;
+      }
+      return null;
     },
 
     // The files the session wrote to OUTPUTS_DIR (images it showed with
     // show_image, among others) live on in the Files API; they go with the
     // conversation. Best effort, like the session itself.
     async deleteSessionFiles(sid) {
+      if (GeminiAgentsAPI.owns(sid)) return; // they go with the sandbox
       try {
         const files = await AgentsAPI.listSessionFiles(sid);
         for (const f of files) {
@@ -7138,13 +8608,13 @@ textarea { resize: none; }
       try {
         for (let i = 0; i < 2; i++) {
           try {
-            await AgentsAPI.deleteSession(sid).catch((e) => { if (e.status !== 404) throw e; });
+            await AgentsClient.of(sid).deleteSession(sid).catch((e) => { if (e.status !== 404) throw e; });
             await Artifacts.forgetSession(sid);
             return;
           } catch (e) {
             // A running session can't be deleted yet: stop it, let it settle.
             if (i === 0 && (e.status === 400 || e.status === 409)) {
-              await AgentsAPI.sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
+              await AgentsClient.of(sid).sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
               await sleep(2500);
               continue;
             }
@@ -7172,23 +8642,26 @@ textarea { resize: none; }
           return { shown: true, url: u.url, mime_type: img.mime, bytes: img.bytes, caption };
         }
         if (!args.path) return { error: 'path (サンドボックスの画像ファイル) か url を指定してください。' };
-        const rel = this.outputsRel(args.path);
-        if (!rel) return { error: `画像は ${this.OUTPUTS_DIR} 以下に保存して、そのパスを指定してください (例: ${this.OUTPUTS_DIR}screenshot.png)。` };
+        const dir = this.outputsDir(sid);
+        const rel = this.outputsRel(args.path, dir);
+        if (!rel) return { error: `画像は ${dir} 以下に保存して、そのパスを指定してください (例: ${dir}screenshot.png)。` };
         if (!/\.(png|jpe?g|gif|webp)$/i.test(rel)) return { error: '表示できるのは PNG / JPEG / GIF / WebP の画像です。' };
         const file = await this.findOutputFile(sid, rel);
-        if (!file) return { error: `${this.OUTPUTS_DIR}${rel} が見つかりませんでした。ファイルを保存したか確認してください。` };
+        if (!file) return { error: `${dir}${rel} が見つかりませんでした。ファイルを保存したか確認してください。` };
         const img = await this.loadImage({ file_id: file.id });
-        return { shown: true, path: this.OUTPUTS_DIR + rel, file_id: file.id, mime_type: img.mime, bytes: img.bytes, caption };
+        return { shown: true, path: dir + rel, file_id: file.id, mime_type: img.mime, bytes: img.bytes, caption };
       } catch (e) {
         return { error: (e && e.message) || String(e) };
       }
     },
 
-    // `path` relative to OUTPUTS_DIR, or '' when it points anywhere else.
-    outputsRel(path) {
+    outputsDir(sid) { return GeminiAgentsAPI.owns(sid) ? GeminiAgentsAPI.OUTPUTS_DIR : this.OUTPUTS_DIR; },
+    // `path` relative to the session's outputs directory `dir`, or '' when
+    // it points anywhere else.
+    outputsRel(path, dir = this.OUTPUTS_DIR) {
       const p = String(path || '').trim().replace(/\\/g, '/');
-      if (!p.startsWith(this.OUTPUTS_DIR)) return '';
-      const rel = p.slice(this.OUTPUTS_DIR.length);
+      if (!p.startsWith(dir)) return '';
+      const rel = p.slice(dir.length);
       if (!rel || rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return '';
       return rel;
     },
@@ -7213,6 +8686,7 @@ textarea { resize: none; }
     // appear in the Files API a few seconds after the session goes idle
     // (which it does while waiting on this tool), so the lookup retries.
     async findOutputFile(sid, rel) {
+      if (GeminiAgentsAPI.owns(sid)) return GeminiAgentsAPI.findFile(sid, GeminiAgentsAPI.OUTPUTS_DIR + rel);
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const base = rel.split('/').pop();
       const newest = (list) => list.sort((a, b) => this.tsOf(b.created_at) - this.tsOf(a.created_at))[0] || null;
@@ -7254,7 +8728,7 @@ textarea { resize: none; }
     async fetchImage(ref) {
       let bytes;
       if (ref.file_id) {
-        bytes = await AgentsAPI.downloadFile(ref.file_id);
+        bytes = await AgentsClient.ofFile(ref.file_id).downloadFile(ref.file_id);
       } else {
         const r = await gmRequestBytes({ url: ref.url, headers: { accept: 'image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8' }, anonymous: true });
         if (r.status < 200 || r.status >= 300) throw new Error(`画像を取得できませんでした (HTTP ${r.status})。`);
@@ -7326,14 +8800,15 @@ textarea { resize: none; }
           html = String(args.html);
           out = { shown: true, title, bytes: HtmlViewer.byteLength(html) };
         } else if (args.path) {
-          const rel = this.outputsRel(args.path);
-          if (!rel) return { error: `HTML ファイルは ${this.OUTPUTS_DIR} 以下に保存して、そのパスを指定してください (例: ${this.OUTPUTS_DIR}report.html)。` };
+          const dir = this.outputsDir(sid);
+          const rel = this.outputsRel(args.path, dir);
+          if (!rel) return { error: `HTML ファイルは ${dir} 以下に保存して、そのパスを指定してください (例: ${dir}report.html)。` };
           if (!/\.html?$/i.test(rel)) return { error: '表示できるのは .html / .htm のファイルです。' };
           const file = await this.findOutputFile(sid, rel);
-          if (!file) return { error: `${this.OUTPUTS_DIR}${rel} が見つかりませんでした。ファイルを保存したか確認してください。` };
+          if (!file) return { error: `${dir}${rel} が見つかりませんでした。ファイルを保存したか確認してください。` };
           const doc = await this.loadHtml(file.id);
           html = doc.html;
-          out = { shown: true, title, path: this.OUTPUTS_DIR + rel, file_id: file.id, bytes: doc.bytes };
+          out = { shown: true, title, path: dir + rel, file_id: file.id, bytes: doc.bytes };
         } else {
           return { error: 'html (HTML の本文) か path (サンドボックスの HTML ファイル) を指定してください。' };
         }
@@ -7435,7 +8910,7 @@ textarea { resize: none; }
       let p = this._htmls.get(fileId);
       if (!p) {
         p = (async () => {
-          const buf = await AgentsAPI.downloadFile(fileId);
+          const buf = await AgentsClient.ofFile(fileId).downloadFile(fileId);
           if (!buf || !buf.byteLength) throw new Error('HTML ファイルの中身を受け取れませんでした。');
           if (buf.byteLength > this.HTML_MAX_BYTES) throw new Error(`HTML が大きすぎます (${HtmlViewer.formatBytes(buf.byteLength)}。上限は ${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)})。`);
           return { html: new TextDecoder('utf-8').decode(buf), bytes: buf.byteLength };
@@ -7536,7 +9011,30 @@ textarea { resize: none; }
       page: '[ユーザーが共有したページ内容]',
       attach: '[添付ファイル: ',
       selection: '[ユーザーがページで選択しているテキスト。このターンの主な対象]',
-      noText: '[メッセージ本文なし]'
+      noText: '[メッセージ本文なし]',
+      // Added by GeminiAgentsAPI when the server has lost something; not
+      // shown.
+      history: '[これまでの会話 (記録の保持期限が切れたため、テキストだけを再送)]',
+      state: '[サンドボックスの状態]'
+    },
+    // The conversation before `userMsg` as text, newest parts first in line
+    // for the room there is.
+    HISTORY_MAX_CHARS: 24000,
+    historyText(conv, userMsg) {
+      const out = [];
+      let n = 0;
+      let i = conv.messages.indexOf(userMsg);
+      while (i > 0 && conv.messages[i - 1]._synthetic) i--; // the page shared with this turn
+      for (i--; i >= 0; i--) {
+        const m = conv.messages[i];
+        const text = m._tool || m._error || (m._synthetic && m.role === 'assistant') ? '' : String(m.content || '').trim();
+        if (!text) continue;
+        const part = `${m._synthetic ? '共有したページ' : m.role === 'user' ? 'ユーザー' : 'あなた'}: ${text.length > 4000 ? `${text.slice(0, 4000)}…(省略)` : text}`;
+        if (n + part.length > this.HISTORY_MAX_CHARS) break;
+        out.unshift(part);
+        n += part.length;
+      }
+      return out.join('\n\n');
     },
 
     // Content blocks of a user turn as the agent receives it: (UserScript
@@ -7710,6 +9208,11 @@ textarea { resize: none; }
           const c = (msgs[i].functionCalls || []).find((x) => x.id === id);
           if (c) return c.name;
         }
+        // Calls shown before these events (loadGeminiTranscript).
+        for (const m of (conv && conv.messages) || []) {
+          const c = (m.functionCalls || []).find((x) => x.id === id);
+          if (c) return c.name;
+        }
         return null;
       };
       for (const ev of events || []) {
@@ -7753,7 +9256,7 @@ textarea { resize: none; }
           case 'agent.tool_result': {
             const out = textOf(ev);
             const response = { output: out.length > this.RESULT_KEEP_CHARS ? `${out.slice(0, this.RESULT_KEEP_CHARS)}\n…(省略)` : out };
-            if (ev.is_error) response.error = out.split('\n')[0].slice(0, 200) || 'エラー';
+            if (ev.is_error) response.error = (ev.reason || out.split('\n')[0]).slice(0, 200) || 'エラー';
             pushResult(ev, { id: ev.tool_use_id, name: callName(ev.tool_use_id) || 'sandbox.tool', response });
             break;
           }
@@ -7763,7 +9266,7 @@ textarea { resize: none; }
           case 'session.usage': {
             const u = ev.usage || ev;
             const amt = u && u.list_cost && u.list_cost.amount;
-            if (amt != null) cost = parseInt(amt, 10) || 0;
+            if (amt != null) cost = Number(amt) || 0;
             break;
           }
           case 'session.error': {
@@ -7810,6 +9313,7 @@ textarea { resize: none; }
     // that no longer exists leaves a note; the next send starts a new one.
     async loadTranscript(conv) {
       const st = conv.agent;
+      if (this.isGemini(conv)) return this.loadGeminiTranscript(conv);
       let evs;
       try {
         evs = await AgentsAPI.listEvents(st.sessionId, null);
@@ -7832,6 +9336,68 @@ textarea { resize: none; }
       for (const e of evs) if (e.processed_at && this.tsOf(e.processed_at) >= this.tsOf(cursor)) cursor = e.processed_at;
       st.cursor = cursor;
       st.seen = evs.map((e) => e.id).filter(Boolean).slice(-300);
+      this._loaded.add(conv.id);
+    },
+
+    // The same for a Gemini conversation, whose transcript is stored: adds
+    // what happened since (after this page, or on another device), or
+    // rebuilds all of it when nothing is stored. Without the server the
+    // stored transcript will do.
+    async loadGeminiTranscript(conv) {
+      const st = conv.agent;
+      GeminiAgentsAPI.bind(st);
+      // Text that was still being streamed comes again as a whole.
+      for (const m of conv.messages) {
+        delete m._pending;
+        if (m._preview !== undefined) { m.content = m._preview; delete m._preview; }
+      }
+      const isEmpty = (m) => m.role === 'assistant' && !m.content && !(m.functionCalls && m.functionCalls.length) && !m.agentsInfo;
+      conv.messages = conv.messages.filter((m) => !isEmpty(m));
+      const stored = conv.messages.length > 0;
+      const noteOf = (content) => ({ id: uid(), role: 'assistant', createdAt: now(), content });
+      let r;
+      try {
+        r = await GeminiAgentsAPI.tail(st.sessionId, stored ? st.cursor : null);
+      } catch (e) {
+        if (e.status === 404) {
+          if (!stored) conv.messages = [noteOf('_(この会話のエージェントはサーバー上に見つかりませんでした。削除された可能性があります。)_')];
+          st.sessionId = null;
+          st.g = null;
+        } else if (stored) {
+          console.warn('[aicx] could not check a Gemini conversation for news:', e);
+        } else {
+          throw e;
+        }
+        st.settled = true;
+        st.unanswered = [];
+        this._loaded.add(conv.id);
+        return;
+      }
+      const all = this.transcriptOf(r.events, conv);
+      if (!stored || ((!st.cursor || r.missed) && r.events.length && !r.truncated)) {
+        conv.messages = all.messages;
+        if (r.truncated) conv.messages.unshift(noteOf('_(これより前のやり取りは、サーバーでの保持期限が切れたため表示できません)_'));
+      } else {
+        const seen = new Set(st.seen || []);
+        const fresh = r.events.filter((e) => e.fresh && !seen.has(e.id));
+        // A turn sent just before the page went away is shown already.
+        const last = conv.messages[conv.messages.length - 1];
+        const at = fresh.findIndex((e) => e.type === 'user.message');
+        if (at >= 0 && last && last.role === 'user' && !last._tool && this.parseUserContent(fresh[at].content).text === last.content) fresh.splice(at, 1);
+        conv.messages.push(...this.transcriptOf(fresh, conv).messages);
+      }
+      if (r.events.length) {
+        const e = r.events[r.events.length - 1];
+        // One still running is read back without its steps, so what was shown
+        // of it before has to be remembered.
+        const before = GeminiAgentsAPI.cursorId(st.cursor) === e.iid ? st.seen || [] : [];
+        st.cursor = GeminiAgentsAPI.cursorOf(e);
+        st.seen = [...new Set(before.concat(r.events.filter((x) => x.iid === e.iid).map((x) => x.id)))];
+        st.costCents = all.costCents || st.costCents || 0;
+      }
+      st.unanswered = all.unanswered;
+      st.settled = all.settled;
+      st.lastMsg = all.lastMsg;
       this._loaded.add(conv.id);
     },
 
@@ -7948,6 +9514,9 @@ textarea { resize: none; }
     _tracker({ conv, host, panel, onPending }) {
       const st = conv.agent || (conv.agent = { model: this.modelOf(conv), effort: this.effortOf(conv) });
       const kind = this.kindOf(conv);
+      const gemini = this.isGemini(conv);
+      const api = gemini ? GeminiAgentsAPI : AgentsAPI;
+      if (gemini && st.sessionId) api.bind(st);
       // A remote transcript is rebuilt from the events, so a user turn or a
       // tool result this page did not produce is shown when its event comes
       // in; a local (pre-2.2) one only holds this device's own turns.
@@ -7956,7 +9525,7 @@ textarea { resize: none; }
       const viewLast = () => { if (panel.conv === conv) panel.renderLastAssistant(); };
       const save = () => { Store.upsertConversation(host, conv); Store.saveDomains(); };
       const t = {
-        st, kind, view, save,
+        st, kind, api, view, save,
         sid: st.sessionId || null,
         how: 'live',
         // Whether a watcher takes the run over once the page driving it is
@@ -7968,7 +9537,8 @@ textarea { resize: none; }
         // settledAfter); seeded from the transcript rebuild.
         settled: st.settled !== false,
         lastMsg: st.lastMsg || null,
-        ownMsg: null,
+        // The user.message events of what this page itself has sent.
+        ownMsgs: new Set(),
         interruptAt: 0
       };
 
@@ -8021,6 +9591,15 @@ textarea { resize: none; }
       // A new session replaced the previous one: its events mean nothing.
       t.newSession = () => { seen.clear(); answered.clear(); };
       const advance = (ev) => {
+        if (gemini) {
+          // Only the ids of the interaction the cursor is on need keeping.
+          seen.add(ev.id);
+          if (!ev.iid) return;
+          const same = api.cursorId(st.cursor) === ev.iid;
+          if (!same || ev.base) st.cursor = api.cursorOf(ev);
+          st.seen = (same ? st.seen || [] : []).concat(ev.id);
+          return;
+        }
         if (ev.processed_at && this.tsOf(ev.processed_at) >= this.tsOf(st.cursor)) st.cursor = ev.processed_at;
         seen.add(ev.id);
         st.seen = [...seen].slice(-300);
@@ -8028,18 +9607,23 @@ textarea { resize: none; }
       const usageOf = (ev) => {
         const u = ev.usage || ev;
         const amt = u && u.list_cost && u.list_cost.amount;
-        if (amt != null) st.costCents = parseInt(amt, 10) || 0;
+        if (amt != null) st.costCents = Number(amt) || 0;
       };
       t.usageOf = usageOf;
 
-      t.raiseBudget = async () => {
+      // `goOn`: the session was stopped by its cap and should carry on.
+      t.raiseBudget = async ({ goOn = true } = {}) => {
+        // Gemini stops at a token count that leaves money over (see
+        // GeminiAgentsAPI._cap): go on without asking while it does.
+        if (gemini && goOn && (st.costCents || 0) < (st.budgetCents || 0) * 0.95 && await api.continueWork(t.sid)) return true;
         const step = this.budgetCents();
         const ok = await UI.confirm(`費用の上限に達したため、エージェントを一時停止しました。\n\nこのセッションの累計: ${this.formatCost(st.costCents)}\n上限を ${this.formatCost(step)} 分引き上げて続けますか?`);
         if (!ok) return false;
-        const amount = (st.costCents || 0) + step;
-        await AgentsAPI.updateSession(t.sid, { budget: { type: 'limit', max_list_cost: { amount: String(amount), currency: 'USD' } } });
+        const amount = Math.ceil(st.costCents || 0) + step;
+        await api.updateSession(t.sid, { budget: { type: 'limit', max_list_cost: { amount: String(amount), currency: 'USD' } } });
         st.budgetCents = amount;
         save();
+        if (gemini && goOn) await api.continueWork(t.sid);
         return true;
       };
 
@@ -8089,12 +9673,12 @@ textarea { resize: none; }
         pushResult({ id: call.id, name: call.name, response });
         view();
         save();
-        const sent = AgentsAPI.sendEvents(t.sid, [{
+        const sent = api.sendEvents(t.sid, [{
           type: 'user.custom_tool_result',
           custom_tool_use_id: call.id,
           content: [{ type: 'text', text: JSON.stringify(response) }],
           is_error: !!(response && response.error)
-        }]);
+        }], gemini ? { defer: how === 'decline' } : undefined);
         // A decline is best effort: the request may have lapsed meanwhile.
         if (how === 'decline') await sent.catch((e) => console.warn('[aicx] could not settle a pending request:', e));
         else await sent;
@@ -8116,7 +9700,7 @@ textarea { resize: none; }
           });
           allow = !!verdict.ok;
         }
-        const sent = AgentsAPI.sendEvents(t.sid, [allow
+        const sent = api.sendEvents(t.sid, [allow
           ? { type: 'user.tool_confirmation', tool_use_id: id, result: 'allow' }
           : { type: 'user.tool_confirmation', tool_use_id: id, result: 'deny', deny_message: how === 'decline' ? '別のデバイスやページの再読み込みで確認できませんでした。' : 'ユーザーが実行を拒否しました。' }]);
         if (how === 'decline') await sent.catch((e) => console.warn('[aicx] could not settle a pending request:', e));
@@ -8166,7 +9750,7 @@ textarea { resize: none; }
             t.lastMsg = ev.id || t.lastMsg;
             // A turn sent from elsewhere (another device) while this page
             // follows the session.
-            if (remote && ev.id !== t.ownMsg) {
+            if (remote && !t.ownMsgs.has(ev.id)) {
               conv.messages.push(...this.userTurn(ev, this.tsOf(ev.processed_at) || now()));
               if (cur && cur.role === 'assistant') cur._pending = false;
               cur = null;
@@ -8177,6 +9761,7 @@ textarea { resize: none; }
             const textOut = (ev.content || []).filter((b) => b && b.type === 'text').map((b) => b.text).join('');
             if (previewFor === ev.id && cur && cur.role === 'assistant') {
               cur.content = joinText(previewBase, textOut);
+              delete cur._preview;
               previewFor = null;
             } else if (textOut) {
               const m = ensureCur({ forText: true });
@@ -8229,7 +9814,7 @@ textarea { resize: none; }
             const out = (ev.content || []).filter((b) => b && b.type === 'text').map((b) => b.text).join('');
             const call = findCall(ev.tool_use_id);
             const response = { output: out.length > this.RESULT_KEEP_CHARS ? `${out.slice(0, this.RESULT_KEEP_CHARS)}\n…(省略)` : out };
-            if (ev.is_error) response.error = out.split('\n')[0].slice(0, 200) || 'エラー';
+            if (ev.is_error) response.error = (ev.reason || out.split('\n')[0]).slice(0, 200) || 'エラー';
             pushResult({ id: ev.tool_use_id, name: (call && call.name) || 'sandbox.tool', response });
             view();
             save();
@@ -8252,6 +9837,10 @@ textarea { resize: none; }
             note('_(会話が長くなったため、エージェントがこれまでの内容を要約しました)_');
             view();
             return;
+          case 'aicx.note':
+            note(`_(${ev.text})_`);
+            view();
+            return;
           default:
             return;
         }
@@ -8265,7 +9854,7 @@ textarea { resize: none; }
       // message being sent now), all of it goes ABOVE that message and what
       // follows it.
       t.catchUp = async (how, before) => {
-        const backlog = (st.cursor || seen.size) ? await AgentsAPI.listEvents(t.sid, st.cursor) : [];
+        const backlog = (st.cursor || seen.size) ? await api.listEvents(t.sid, st.cursor) : [];
         // Requests already answered (here, by an earlier page, or
         // elsewhere) must not be answered again.
         for (const ev of backlog) {
@@ -8318,20 +9907,31 @@ textarea { resize: none; }
           // Stopped while catching up: a new turn is simply not sent, a run
           // taken up again is interrupted.
           t.interruptAt = Date.now();
-          if (!send) AgentsAPI.sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
+          if (!send) api.sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
           return;
         }
         const q = this._queue();
-        const feed = this._startFeed(sid, { get cursor() { return st.cursor; } }, q);
+        const cursor = { get cursor() { return st.cursor; } };
+        const feed = gemini
+          ? api.startFeed(sid, cursor, q, { sending: !!send, watching: () => t.how === 'watch' })
+          : this._startFeed(sid, cursor, q);
         const onAbort = () => {
           t.interruptAt = Date.now();
-          AgentsAPI.sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
+          api.sendEvents(sid, [{ type: 'user.interrupt' }]).catch((e) => {
+            console.warn('[aicx] could not stop the agent:', e);
+            UI.toast(`エージェントを停止できませんでした。処理はサーバーで続いている可能性があります: ${(e && e.message) || e}`, 'error');
+          });
         };
         aborter.signal.addEventListener('abort', onAbort, { once: true });
 
         try {
           const ourId = send ? await send() : null;
-          if (ourId) t.ownMsg = t.lastMsg = ourId;
+          if (ourId) {
+            t.ownMsgs.add(ourId);
+            t.lastMsg = ourId;
+            // On its way: a page loaded after this one has to find it.
+            save();
+          }
           let ourProcessed = !ourId;
           // Without an id from the API, the first user.message to come back
           // is taken to be ours (it must not show up a second time).
@@ -8346,13 +9946,20 @@ textarea { resize: none; }
               takeOverAt = Date.now();
             }
             if (!ev) continue;
+            if (ev.type === 'aicx.error') throw ev.error;
 
             // Live preview of agent.message text (stream only, never persisted).
             if (ev.type === 'event_start') {
               if (ev.event && ev.event.type === 'agent.message' && !seen.has(ev.event.id)) {
-                const m = ensureCur({ forText: true });
-                previewFor = ev.event.id;
-                previewBase = m.content || '';
+                // Started over (the stream was reopened): same place.
+                if (previewFor !== ev.event.id) {
+                  const m = ensureCur({ forText: true });
+                  previewFor = ev.event.id;
+                  previewBase = m.content || '';
+                  // The text to go back to if the page goes away before the
+                  // message is complete (a stored transcript only).
+                  if (gemini) m._preview = previewBase;
+                }
                 previewText = '';
               }
               continue;
@@ -8369,7 +9976,7 @@ textarea { resize: none; }
 
             if (!ev.id || !ev.processed_at || seen.has(ev.id)) continue;
             advance(ev);
-            if (ev.type === 'user.message' && claimNext) { claimNext = false; t.ownMsg = t.lastMsg = ev.id; }
+            if (ev.type === 'user.message' && claimNext) { claimNext = false; t.lastMsg = ev.id; t.ownMsgs.add(ev.id); }
             if (ev.type === 'user.message' && ev.id === ourId) ourProcessed = true;
 
             if (ev.type === 'session.status_terminated') {
@@ -8398,7 +10005,7 @@ textarea { resize: none; }
                 // An idle left over from before our message was picked up (the
                 // session was still busy when we sent): keep waiting unless the
                 // history says our message has been processed.
-                const recent = await AgentsAPI.listEvents(sid, st.cursor).catch(() => []);
+                const recent = await api.listEvents(sid, st.cursor).catch(() => []);
                 if (recent.some((x) => x.id === ourId && x.processed_at)) ourProcessed = true;
                 if (!ourProcessed) continue;
               }
@@ -8418,6 +10025,7 @@ textarea { resize: none; }
       t.close = () => {
         if (t.interruptAt) note('_(停止しました)_');
         t.clearPending();
+        for (const m of conv.messages) if (m._preview !== undefined) delete m._preview;
         let last = [...conv.messages].reverse().find((m) => m.role === 'assistant');
         if (!last || last !== conv.messages[conv.messages.length - 1]) {
           last = { id: uid(), role: 'assistant', content: '', createdAt: now() };
@@ -8438,18 +10046,19 @@ textarea { resize: none; }
     // pause the user declined, or termination).
     async run({ conv, host, panel, userMsg, text, selection, snapText, attachments, onPending, aborter }) {
       const t = this._tracker({ conv, host, panel, onPending });
-      const { st, kind } = t;
+      const { st, kind, api } = t;
 
       // ---- session ---------------------------------------------------
       let session = null;
       if (st.sessionId) {
         try {
-          session = await AgentsAPI.getSession(st.sessionId);
+          session = await api.getSession(st.sessionId);
         } catch (e) {
           if (e.status !== 404) throw e;
         }
         if (!session || session.status === 'terminated') {
           st.sessionId = null;
+          st.g = null;
           t.note('_(前のセッションは終了していたため、新しいセッションで続けます。サンドボックスの状態は引き継がれません。)_');
           t.view();
         }
@@ -8465,6 +10074,10 @@ textarea { resize: none; }
         session = await this.createSession(conv, { host });
         st.sessionId = session.id;
         st.toolsRev = this.TOOLS_REV;
+        if (api === GeminiAgentsAPI) {
+          delete st.nextId;
+          api.bind(st);
+        }
         t.newSession();
         // The transcript of a session created here is the one in memory.
         this._loaded.add(conv.id);
@@ -8483,11 +10096,11 @@ textarea { resize: none; }
         await t.catchUp('decline', userMsg);
 
         // A session paused at its cap only accepts settle events.
-        const latest = await AgentsAPI.getSession(t.sid);
+        const latest = await api.getSession(t.sid);
         if (latest && latest.usage) t.usageOf(latest.usage);
         const capped = latest && latest.budget && latest.budget.max_list_cost
           && (st.costCents || 0) >= (parseInt(latest.budget.max_list_cost.amount, 10) || 0);
-        if (capped && !(await t.raiseBudget())) {
+        if (capped && !(await t.raiseBudget({ goOn: false }))) {
           t.note('_(費用の上限に達しているため送信しませんでした。上限を引き上げると続けられます。)_');
           t.clearPending();
           t.view();
@@ -8500,8 +10113,9 @@ textarea { resize: none; }
         // session has and the next one tries again. The system prompt goes
         // along (rules that come with the tools, such as HTML_PROMPT); if
         // the API refuses it, the tools alone are updated, and their
-        // descriptions carry the gist of those rules.
-        if ((st.toolsRev || 0) < this.TOOLS_REV) {
+        // descriptions carry the gist of those rules. A Gemini conversation
+        // has to keep the tools it began with.
+        if (api === AgentsAPI && (st.toolsRev || 0) < this.TOOLS_REV) {
           try {
             const tools = this.toolsOf(kind);
             const system = kind === 'chat' ? this.chatSystemPrompt(host) : this.systemPrompt();
@@ -8522,10 +10136,11 @@ textarea { resize: none; }
         await t.follow({
           aborter,
           send: async () => {
-            const sent = await AgentsAPI.sendEvents(t.sid, [{
+            const sent = await api.sendEvents(t.sid, [{
               type: 'user.message',
               content: this.composeContent(kind, { text, selection, snapText, attachments })
-            }]);
+            }], api === GeminiAgentsAPI ? { history: () => this.historyText(conv, userMsg) } : undefined);
+            for (const x of (sent && sent.known) || []) t.ownMsgs.add(x);
             const id = (sent && sent.data && sent.data[0] && sent.data[0].id) || null;
             if (id && t.lease) t.lease.msg(id);
             return id;
@@ -8562,8 +10177,13 @@ textarea { resize: none; }
           // while it waited on a request, say), and with nothing answered
           // here and nothing waiting there is no reason it would start
           // again: ask the session itself.
-          const s = await AgentsAPI.getSession(t.sid).catch(() => null);
-          if (s && (s.status === 'idle' || s.status === 'terminated')) t.settled = true;
+          const s = await t.api.getSession(t.sid).catch(() => null);
+          if (s && (s.status === 'idle' || s.status === 'terminated')) {
+            // It may have finished only since the events were read: take in
+            // what it said last.
+            await t.catchUp(t.how).catch((e) => console.warn('[aicx] could not read the end of the run:', e));
+            if (!t.waiting.size && !t.answeredHere) t.settled = true;
+          }
         }
         if (!t.settled) await t.follow({ aborter });
         t.close();
@@ -8767,45 +10387,146 @@ textarea { resize: none; }
   // for display. Opening such a conversation adds a catalog entry for it.
   // Sessions are matched to a domain by the `host` written into their
   // metadata (sessions created before v2.2 carry none and are not listed).
+  // Gemini conversations are found the same way, by the catalog entries of
+  // this app's agents (GeminiAgentsAPI.listSessions).
+  //
+  // The workspace's sessions are those of everyone using its API keys. Only
+  // the signed-in user's are shown (AgentsMode.ownerId); without a sign-in
+  // there is no telling whose they are, so none is. Sessions made before the
+  // owner was written into them are claimed by the device they were started
+  // on (claim), and show up on the user's other devices from then on.
   const RemoteHistory = {
     STALE_MS: 30_000,
     MAX_PAGES: 2,
+    // Sessions claimed per refresh; the next one goes on.
+    CLAIM_MAX: 50,
+    // `updated_at` this close to a claim is the claim itself.
+    CLAIM_SKEW_MS: 5 * 60_000,
+    _claiming: false,
     _items: new Map(), // host -> conv-like entries
+    _lists: {},        // the last good fetch of each source, as [host, entry]
     _at: 0,
     _inflight: null,
-    available() { return AgentsAPI.available() && !!Store.settings.anthropicApiKey; },
+    // The Gemini agents are listed for users of that mode only.
+    sources() {
+      const s = Store.settings;
+      return {
+        claude: AgentsAPI.available() && !!s.anthropicApiKey,
+        gemini: GeminiAgentsAPI.available() && !!s.apiKey
+          && (!!s.agentsGeminiChatEnabled || (!!s.agentsEnabled && AgentsClient.ofModel(s.agentsModel) === GeminiAgentsAPI))
+      };
+    },
+    available() { const s = this.sources(); return s.claude || s.gemini; },
     items(host) { return this._items.get(host) || []; },
     // [host, entries] for every host the last fetch saw.
     all() { return [...this._items]; },
     isStale() { return Date.now() - this._at > this.STALE_MS; },
+    // Another account (or none) from here on.
+    reset() {
+      this._items = new Map();
+      this._at = 0;
+    },
 
-    // Fetches the newest sessions of the workspace. Resolves to true when
-    // the list was (re)loaded; failures only log, the local catalog still
-    // shows.
+    // Fetches the newest sessions of the workspace and keeps the user's own.
+    // Resolves to true when the list was (re)loaded; failures only log, the
+    // local catalog still shows.
     refresh() {
-      if (!this.available()) return Promise.resolve(false);
+      const me = AgentsMode.ownerId();
+      if (!me || !this.available()) return Promise.resolve(false);
       if (this._inflight) return this._inflight;
       this._inflight = (async () => {
         try {
-          const list = await AgentsAPI.listAll('/sessions?limit=100', undefined, this.MAX_PAGES);
+          const src = this.sources();
+          let failed = 0;
+          const of = async (on, name, fetchList) => {
+            if (!on) return [];
+            try {
+              const list = await fetchList();
+              this._lists[name] = list;
+              return list;
+            } catch (e) {
+              console.warn('[aicx] could not list Agents sessions:', name, e);
+              failed++;
+              return this._lists[name] || [];
+            }
+          };
+          const lists = await Promise.all([
+            of(src.claude, 'claude', async () => (await AgentsAPI.listAll('/sessions?limit=100', undefined, this.MAX_PAGES))
+              .filter((s) => s && s.metadata && s.metadata.app === AGENTS_APP && s.metadata.host && !s.archived_at)
+              .map((s) => [s.metadata.host, this.toConv(s)])),
+            of(src.gemini, 'gemini', async () => (await GeminiAgentsAPI.listSessions())
+              .filter((s) => s.host && s.head).map((s) => [s.host, this.geminiConv(s)]))
+          ]);
+          if (failed === Number(src.claude) + Number(src.gemini)) return false;
+          // Signed out, or in as someone else, meanwhile.
+          if (AgentsMode.ownerId() !== me) return false;
+          this.matchOwners(lists.flat().map(([, c]) => c), me);
           const byHost = new Map();
-          for (const s of list) {
-            const m = s && s.metadata;
-            if (!m || m.app !== AGENTS_APP || !m.host || s.archived_at) continue;
-            if (!byHost.has(m.host)) byHost.set(m.host, []);
-            byHost.get(m.host).push(this.toConv(s));
+          for (const [host, c] of lists.flat()) {
+            if (c.agent.owner !== me) continue;
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push(c);
           }
           this._items = byHost;
           this._at = Date.now();
           return true;
-        } catch (e) {
-          console.warn('[aicx] could not list Agents sessions:', e);
-          return false;
         } finally {
           this._inflight = null;
         }
       })();
       return this._inflight;
+    },
+
+    // Compares the sessions listed with the conversations of this device
+    // (of the domains loaded): takes over the owners written in them, and
+    // claims those started here that have none yet.
+    matchOwners(listed, me) {
+      const bySid = new Map(listed.map((c) => [c.agent.sessionId, c]));
+      const unclaimed = [];
+      let changed = false;
+      for (const d of Object.values(Store.domains)) {
+        for (const c of (d && d.conversations) || []) {
+          const r = c && c.agent && c.agent.sessionId && bySid.get(c.agent.sessionId);
+          if (!r) continue;
+          if (!r.agent.owner) {
+            if (AgentsMode.ownership(c) === 'mine') unclaimed.push(r);
+          } else if (c.agent.owner !== r.agent.owner) {
+            c.agent.owner = r.agent.owner;
+            changed = true;
+          }
+        }
+      }
+      if (changed) Store.saveDomains();
+      if (unclaimed.length) this.claim(unclaimed, me);
+    },
+    // Best effort, one at a time in the background.
+    async claim(list, me) {
+      if (this._claiming) return;
+      this._claiming = true;
+      try {
+        for (const c of list.slice(0, this.CLAIM_MAX)) {
+          if (AgentsMode.ownerId() !== me) break;
+          const sid = c.agent.sessionId;
+          try {
+            await AgentsClient.of(sid).setOwner(sid, me, c.updatedAt);
+            c.agent.owner = me;
+          } catch (e) {
+            console.warn('[aicx] could not write the owner of an Agents session:', sid, e);
+            // Something about this session (gone, ended): on to the next.
+            if (![400, 404, 409].includes(e && e.status)) break;
+          }
+        }
+      } finally {
+        this._claiming = false;
+      }
+    },
+
+    // When a session was last used: `updated_at`, unless that is from the
+    // owner having been written into it (AgentsAPI.setOwner).
+    usedAt(s) {
+      const at = AgentsMode.tsOf(s.updated_at || s.created_at);
+      const [claimed, used] = String((s.metadata && s.metadata.claimed) || '').split(':').map(Number);
+      return claimed && used && Math.abs(at - claimed) < this.CLAIM_SKEW_MS ? used : at;
     },
 
     toConv(s) {
@@ -8818,13 +10539,13 @@ textarea { resize: none; }
         id: m.conversation || s.id,
         title: s.title || '',
         createdAt: AgentsMode.tsOf(s.created_at) || now(),
-        updatedAt: AgentsMode.tsOf(s.updated_at || s.created_at) || now(),
+        updatedAt: this.usedAt(s) || now(),
         mode: kind === 'userscript' ? UserScriptMode.ID : undefined,
         engine: 'agents',
         remote: true,
         messages: [],
         agent: {
-          kind, sessionId: s.id, model: model.id || '',
+          kind, sessionId: s.id, owner: m.owner || undefined, model: model.id || '',
           effort: (eff && typeof eff === 'object') ? (eff.type || '') : (eff || ''),
           costCents: (usage && parseInt(usage.amount, 10)) || 0
         },
@@ -8832,16 +10553,29 @@ textarea { resize: none; }
       };
     },
 
+    // The same for a Gemini agent's catalog entry (GeminiAgentsAPI.describe).
+    geminiConv(m) {
+      const { id, model, kind, conv, owner, title, at, up, cost, budget } = m;
+      return {
+        id: conv || id, title: title || '', createdAt: at || now(), updatedAt: up || at || now(),
+        mode: kind === 'chat' ? undefined : UserScriptMode.ID,
+        engine: 'agents', remote: true, messages: [],
+        agent: { kind: kind === 'chat' ? 'chat' : 'userscript', sessionId: id, owner: owner || undefined, model, effort: '', costCents: cost || 0, budgetCents: budget || 0 },
+        _remoteOnly: true
+      };
+    },
+
     // The domain's local conversations plus sessions from elsewhere and
     // conversations in the storage Worker (Cloud) that are not among them,
-    // most recently updated first.
+    // most recently updated first. Other people's sessions opened here
+    // before the lists were narrowed to one's own are left out.
     merged(host) {
       const local = Store.getDomain(host).conversations || [];
       const ids = new Set(local.map((c) => c.id));
       const sids = new Set(local.map((c) => c.agent && c.agent.sessionId).filter(Boolean));
       const extra = this.items(host).filter((c) => !ids.has(c.id) && !sids.has(c.agent.sessionId));
       for (const c of extra) ids.add(c.id);
-      return local.concat(extra, Cloud.extras(host, ids))
+      return local.filter((c) => AgentsMode.ownership(c) !== 'other').concat(extra, Cloud.extras(host, ids))
         .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
     },
 
@@ -8865,6 +10599,9 @@ textarea { resize: none; }
     drop(host, id) {
       const list = this._items.get(host);
       if (list) this._items.set(host, list.filter((c) => c.id !== id));
+    },
+    dropSession(sid) {
+      for (const [host, list] of this._items) this._items.set(host, list.filter((c) => c.agent.sessionId !== sid));
     }
   };
 
@@ -10836,7 +12573,7 @@ textarea { resize: none; }
         class: 'shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-200',
         title: isUserscript
           ? 'Agents API (クラウドのサンドボックスで検証しながら作成)'
-          : 'Agents API (会話はサーバーのセッションに保存され、他のデバイスからも開けます)'
+          : `Agents API (会話はサーバーにも保存され${AgentsMode.ownerId() ? '、自分の他のデバイスからも開け' : ''}ます)`
       }, 'Agents');
       const paintAgentsChip = () => agentsChip.classList.toggle('hidden', !AgentsMode.usesAgents(this.conv, this.mode));
       // Shows / hides the composer's web toggles; set once they exist.
@@ -10866,7 +12603,8 @@ textarea { resize: none; }
         // effort this chat would send.
         let tailText;
         if (AgentsMode.usesAgents(this.conv, this.mode) && (isUserscript || (this.conv && this.conv.agent))) {
-          tailText = ` · ${AgentsMode.modelOf(this.conv, this.mode) || '(モデル未選択)'} (${AgentsMode.effortLabel(AgentsMode.effortOf(this.conv, this.mode))})`;
+          const id = AgentsMode.modelOf(this.conv, this.mode);
+          tailText = ` · ${id || '(モデル未選択)'}${AgentsMode.isGemini(this.conv, this.mode) ? '' : ` (${AgentsMode.effortLabel(AgentsMode.effortOf(this.conv, this.mode))})`}`;
         } else {
           const id = Store.settings.model || '';
           tailText = ` · ${id || '(モデル未選択)'}${Providers.effortLevels(id).length ? ` (${AgentsMode.effortLabel(this.currentEffort(id))})` : ''}`;
@@ -11121,13 +12859,14 @@ textarea { resize: none; }
           const id = AgentsMode.modelOf(this.conv, this.mode);
           const eff = AgentsMode.effortOf(this.conv, this.mode);
           btnModelLabel.textContent = `${Providers.abbreviate(id)}${eff ? ` ${eff}` : ''}`;
-          btnModel.title = `Agents API モデル: ${id} / ${AgentsMode.effortLabel(eff)}`;
+          btnModel.title = `Agents API モデル: ${AgentsMode.specLabel(id, eff)}`;
           return;
         }
         const id = Store.settings.model || '';
-        const eff = this.currentEffort(id);
+        const plain = AgentsMode.usesAgents(this.conv, this.mode) && AgentsMode.isGemini(this.conv, this.mode);
+        const eff = plain ? '' : this.currentEffort(id);
         btnModelLabel.textContent = `${Providers.abbreviate(id)}${eff ? ` ${eff}` : ''}`;
-        btnModel.title = Providers.effortLevels(id).length
+        btnModel.title = Providers.effortLevels(id).length && !plain
           ? `モデル: ${id} / ${AgentsMode.effortLabel(eff)}`
           : `モデル: ${id || '(未選択)'}`;
       };
@@ -11194,12 +12933,14 @@ textarea { resize: none; }
           };
           if (locked) {
             modelPopover.append(el('div', { class: 'text-[11px] text-zinc-500 px-3 py-2' },
-              `このチャットは ${AgentsMode.modelOf(this.conv)} / ${AgentsMode.effortLabel(AgentsMode.effortOf(this.conv))} で実行中です。変更は新しい UserScript チャットから反映されます。`));
+              `このチャットは ${AgentsMode.specLabel(AgentsMode.modelOf(this.conv), AgentsMode.effortOf(this.conv))} で実行中です。変更は新しい UserScript チャットから反映されます。`));
           }
           const curModel = locked ? Store.settings.agentsModel : AgentsMode.modelOf(this.conv);
           const curEffort = locked ? Store.settings.agentsEffort : AgentsMode.effortOf(this.conv);
           modelPopover.append(head('Agents API モデル'));
           for (const m of AgentsMode.models()) modelPopover.append(item(m.display, m.id, m.id === curModel, () => pick('model', m.id)));
+          // Gemini's agent takes no effort.
+          if (AgentsClient.ofModel(curModel) === GeminiAgentsAPI) return;
           modelPopover.append(head('effort'));
           for (const e of CLAUDE_EFFORT_LEVELS) modelPopover.append(item(e, null, e === curEffort, () => pick('effort', e)));
           return;
@@ -11211,7 +12952,7 @@ textarea { resize: none; }
         const runningOn = this.conv && this.conv.engine === 'agents' ? AgentsMode.modelOf(this.conv) : '';
         if (runningOn) {
           modelPopover.append(el('div', { class: 'text-[11px] text-zinc-500 px-3 py-2' },
-            `このチャットは Agents API の ${runningOn} / ${AgentsMode.effortLabel(AgentsMode.effortOf(this.conv))} で実行中です。モデルの変更は新しいチャットから反映されます。`));
+            `このチャットは Agents API の ${AgentsMode.specLabel(runningOn, AgentsMode.effortOf(this.conv))} で実行中です。モデルの変更は新しいチャットから反映されます。`));
         }
         if (!models.length) {
           modelPopover.append(el('div', { class: 'text-xs text-zinc-500 p-3' }, '使用するモデルが追加されていません。設定画面の「一般」タブから追加してください。'));
@@ -11237,19 +12978,21 @@ textarea { resize: none; }
           }));
         }
 
-        // Plain chats with a Claude model the Agents API runs: which engine
-        // new chats use (shared with Settings → Agents API). A conversation
-        // keeps the engine it was created with.
+        // Plain chats with a model the Agents API runs: which engine new
+        // chats use, per provider (shared with Settings → Agents API). A
+        // conversation keeps the engine it was created with.
         if (!isUserscript && !isAuto && AgentsMode.chatAvailable()) {
-          const on = !!Store.settings.agentsChatEnabled;
+          const setting = AgentsMode.chatSetting();
+          const plainApi = setting === 'agentsGeminiChatEnabled' ? 'Gemini API' : 'Messages API';
+          const on = !!Store.settings[setting];
           modelPopover.append(head('実行方式'));
           if (this.conv && this.conv.engine !== 'agents') {
             modelPopover.append(el('div', { class: 'text-[11px] text-zinc-500 px-3 py-2' },
-              'このチャットは Messages API で実行中です。ここでの変更は新しいチャットから反映されます。'));
+              `このチャットは ${plainApi} で実行中です。ここでの変更は新しいチャットから反映されます。`));
           }
           const pickEngine = async (value) => {
             if (on !== value) {
-              Store.settings.agentsChatEnabled = value;
+              Store.settings[setting] = value;
               await Store.saveSettings();
               if (this.conv) UI.toast('このチャットの実行方式は変わりません。新しいチャットから反映されます', 'info');
               paintModelBtn();
@@ -11257,8 +13000,8 @@ textarea { resize: none; }
             }
             closeModelPop();
           };
-          modelPopover.append(item('Messages API', 'このデバイスに保存', !on, () => pickEngine(false)));
-          modelPopover.append(item('Agents API', 'サーバーに保存・他のデバイスからも開ける', on, () => pickEngine(true)));
+          modelPopover.append(item(plainApi, 'このデバイスに保存', !on, () => pickEngine(false)));
+          modelPopover.append(item('Agents API', AgentsMode.ownerId() ? 'サーバーに保存・自分の他のデバイスからも開ける' : 'サーバーに保存', on, () => pickEngine(true)));
         }
 
         // This chat's effort (Claude effort / Gemini thinking level), offering
@@ -11268,6 +13011,8 @@ textarea { resize: none; }
         // Agents session keeps the effort it was created with.
         const levels = Providers.effortLevels(current);
         if (runningOn || !levels.length) return;
+        // A new chat on Gemini's agent would not use it.
+        if (!this.conv && AgentsMode.usesAgents(null, this.mode) && AgentsMode.isGemini(null, this.mode)) return;
         modelPopover.append(head('effort'));
         const curEffort = this.currentEffort(current);
         const registered = Providers.resolveEffort(Providers.defaultEffort(current), levels);
@@ -11355,12 +13100,15 @@ textarea { resize: none; }
       if (this.conv === conv) { this.render(); this.paintBusy(); }
       let loaded = false;
       try {
-        if (AgentsMode.isRemote(conv)) await AgentsMode.loadTranscript(conv);
-        else {
+        if (Cloud.needsLoad(conv)) {
           await Cloud.load(conv);
           const hydrating = Store.hydrateAttachments(conv);
           if (hydrating) hydrating.then(() => { if (this.conv === conv && this.els) this.render(); });
+          if (this.conv === conv && this.els && this.els.updateTitleSub) this.els.updateTitleSub();
         }
+        // The Worker keeps Gemini Agents conversations too: what it had may
+        // be behind the agent.
+        if (AgentsMode.needsLoad(conv)) await AgentsMode.loadTranscript(conv);
         loaded = true;
       } catch (e) {
         if (this._loading === conv.id) this._loadError = { id: conv.id, message: (e && e.message) || String(e) };
@@ -11381,7 +13129,7 @@ textarea { resize: none; }
     // leaves it going.
     async resumeIfActive(conv) {
       const st = conv.agent || {};
-      if (!st.sessionId || Runs.has(conv.id) || !AgentsAPI.available()) return;
+      if (!st.sessionId || Runs.has(conv.id) || !AgentsClient.of(st.sessionId).available()) return;
       if (st.settled !== false) {
         // Nothing running: a lease a cut-off run left behind is spent.
         AgentsLive.sweep(conv.id).catch(() => {});
@@ -11695,7 +13443,8 @@ textarea { resize: none; }
       const list = this.els.list;
       clear(list);
       const cid = this.conv && this.conv.id;
-      if (cid && this._loading === cid) {
+      // A transcript stored here shows while it is brought up to date.
+      if (cid && this._loading === cid && !this.conv.messages.length) {
         list.appendChild(el('div', { class: 'text-center text-xs text-zinc-500 py-8' }, '会話をサーバーから読み込んでいます…'));
         return;
       }
@@ -11825,7 +13574,9 @@ textarea { resize: none; }
         const i = m.agentsInfo;
         wrap.appendChild(el('div', { class: 'mt-1 text-[10px] text-zinc-500 dark:text-zinc-400 flex items-center gap-1' }, [
           icon('cloud', 'w-3 h-3'),
-          el('span', {}, `Agents API · ${AgentsMode.modelLabel(i.model)} · ${AgentsMode.effortLabel(i.effort)} · このセッションの累計 ${AgentsMode.formatCost(i.costCents)}`)
+          el('span', {}, AgentsClient.ofModel(i.model) === GeminiAgentsAPI
+            ? `Agents API · ${AgentsMode.modelLabel(i.model)} · この会話の累計 ${AgentsMode.formatCost(i.costCents)} (推定)`
+            : `Agents API · ${AgentsMode.modelLabel(i.model)} · ${AgentsMode.effortLabel(i.effort)} · このセッションの累計 ${AgentsMode.formatCost(i.costCents)}`)
         ]));
       }
       return wrap;
@@ -11942,15 +13693,17 @@ textarea { resize: none; }
       // picker mid-generation can't send later tool rounds elsewhere.
       const model = Store.settings.model || '';
       const provider = Providers.of(model);
-      // Agents API chats use the Claude key whatever the chat picker shows.
+      // Agents API chats use the key of the model they run on, whatever the
+      // chat picker shows.
       const useAgents = AgentsMode.usesAgents(this.conv, this.mode);
       if (useAgents) {
-        if (!Store.settings.anthropicApiKey) {
-          UI.toast('Agents API モードには Claude API キーが必要です', 'error');
+        const gemini = AgentsMode.isGemini(this.conv, this.mode);
+        if (!Providers.apiKey(gemini ? 'gemini' : 'anthropic')) {
+          UI.toast(`このチャットの Agents API モードには ${gemini ? 'Gemini' : 'Claude'} API キーが必要です`, 'error');
           SettingsPanel.open();
           return;
         }
-        if (!AgentsAPI.available()) {
+        if (!(gemini ? GeminiAgentsAPI : AgentsAPI).available()) {
           UI.toast('この環境では GM_xmlhttpRequest が使えないため、Agents API モードを利用できません', 'error');
           return;
         }
@@ -11977,15 +13730,15 @@ textarea { resize: none; }
         this.effortOverride = undefined;
         if (useAgents) {
           // The engine and the model / effort the session will be created
-          // with are fixed from here on. `remote`: only a catalog entry is
-          // stored locally (see Store.recordOf).
+          // with are fixed from here on. `remote`: the transcript is on the
+          // server (see Store.recordOf for what is stored locally).
           this.conv.engine = 'agents';
           this.conv.remote = true;
           const kind = AgentsMode.kindOf(null, this.mode);
           this.conv.agent = {
             kind,
             model: AgentsMode.modelOf(null, this.mode),
-            effort: kind === 'chat' ? this.currentEffort() : AgentsMode.effortOf(null, this.mode)
+            effort: kind === 'chat' && !AgentsMode.isGemini(null, this.mode) ? this.currentEffort() : AgentsMode.effortOf(null, this.mode)
           };
         }
         if (this.els && this.els.updateTitleSub) this.els.updateTitleSub();
@@ -12536,7 +14289,7 @@ textarea { resize: none; }
     // A remote conversation's transcript is on the server, so there is no
     // message count to show for it.
     metaOf(c) {
-      if (AgentsMode.isRemote(c)) return `Agents${c._remoteOnly ? ' · サーバー上の会話' : ''}`;
+      if (AgentsMode.isRemote(c)) return `Agents${c._remoteOnly ? ' · サーバー上の会話' : AgentsMode.ownership(c) === 'unknown' ? ' · 所有者未確認' : ''}`;
       if (Cloud.isStub(c)) return `${c.msgCount || 0} msg · クラウド`;
       return `${(c.messages || []).filter((m) => m.role !== 'system' && !m._synthetic && !m._tool).length} msg`;
     },
@@ -12554,12 +14307,15 @@ textarea { resize: none; }
       del.appendChild(icon('trash', 'w-4 h-4'));
       del.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const remoteNote = AgentsMode.isRemote(c) ? '\n\nサーバー上のセッション (会話の記録) も削除され、他のデバイスからも見えなくなります。' : '';
+        const remoteNote = !AgentsMode.isRemote(c) ? ''
+          : AgentsMode.ownership(c) === 'mine' ? '\n\nサーバー上のセッション (会話の記録) も削除され、他のデバイスからも見えなくなります。'
+            : '\n\n同じ API キーを使うほかの人の会話かもしれないため、このデバイスの一覧からだけ削除します。サーバー上のセッション (会話の記録) は残ります。';
         if (await UI.confirm(`この会話を削除しますか?${remoteNote}`)) {
           if (c._remoteOnly) {
             RemoteHistory.drop(host, c.id);
             AgentsMode.deleteSession(c.agent.sessionId);
           } else if (c._cloudOnly) {
+            AgentsMode.forget([c]);
             Cloud.drop(host, c.id);
             await Cloud.forget([c]);
           } else {
@@ -12622,8 +14378,12 @@ textarea { resize: none; }
     // over the Worker's list entry.
     entries() {
       const out = new Map();
+      // Other people's sessions, as in RemoteHistory.merged.
+      const others = new Set();
       const add = (host, c, src, meta) => {
-        if (c && c.id && host && !out.has(c.id)) out.set(c.id, { host, c, src, meta });
+        if (!c || !c.id || !host) return;
+        if (src === 'local' && AgentsMode.ownership(c) === 'other') others.add(c.id);
+        if (!others.has(c.id) && !out.has(c.id)) out.set(c.id, { host, c, src, meta });
       };
       for (const [host, d] of Object.entries(Store.domains)) {
         for (const c of (d && d.conversations) || []) add(host, c, 'local');
@@ -12918,7 +14678,15 @@ textarea { resize: none; }
     async fromSession(a) {
       try {
         if (a.fileId) return (await AgentsMode.loadHtml(a.fileId)).html;
-        const ev = (await AgentsAPI.listEvents(a.sid, null)).find((e) => e && e.id === a.id);
+        // A stored transcript (Gemini) has the call.
+        const d = Store.domains[a.host];
+        for (const c of (d && d.conversations) || []) {
+          for (const m of (c && c.agent && c.agent.sessionId === a.sid && c.messages) || []) {
+            const call = (m.functionCalls || []).find((x) => x.id === a.id);
+            if (call && call.args && call.args.html) return String(call.args.html);
+          }
+        }
+        const ev = (await AgentsClient.of(a.sid).listEvents(a.sid, null)).find((e) => e && e.id === a.id);
         const html = ev && ev.input && ev.input.html;
         if (html) return String(html);
       } catch (e) {
@@ -13034,7 +14802,7 @@ textarea { resize: none; }
         while (queue.length) {
           const [sid, host] = queue.shift();
           try {
-            let found = this.fromEvents(await AgentsAPI.listEvents(sid, null), { sid, host }).filter((x) => !known.has(x.entry.id));
+            let found = this.fromEvents(await AgentsClient.of(sid).listEvents(sid, null), { sid, host }).filter((x) => !known.has(x.entry.id));
             if (Cloud.enabled()) {
               for (const x of found) x.html = x.html || await this.htmlOf(x.entry).catch((e) => { console.warn('[aicx] could not read an HTML file:', x.entry.fileId, e); return ''; });
               found = found.filter((x) => x.html);
@@ -13101,7 +14869,7 @@ textarea { resize: none; }
           ? '同じ同期サーバーのユーザーから共有された HTML の一覧です。タップすると、いま開いているページの上に表示します。相手が共有を停止するか HTML を削除すると、開けなくなります。'
           : Cloud.enabled()
           ? 'チャットで作成した HTML の一覧です。タップすると、いま開いているページの上に表示します。HTML は同期サーバーに保存されるため、同じアカウントの他のデバイスからも開け、元の会話を削除しても残ります。'
-          : 'チャットで作成した HTML の一覧です。タップすると、いま開いているページの上に表示します。HTML の本体は元の会話 (Agents API のセッション) にあるため、会話を削除すると、保持期限による自動削除も含めて、開けなくなります。「クラウド保存」にログインすると、HTML がサーバーに保存され、他のユーザーに共有できるようになります。'));
+          : 'チャットで作成した HTML の一覧です。タップすると、いま開いているページの上に表示します。HTML の本体は元の会話 (Agents API のセッション) にあるため、会話を削除すると、保持期限による自動削除も含めて、開けなくなります。Gemini のエージェントがファイルとして作った HTML は、サンドボックスが最後に使ってから 7 日で削除されると開けなくなります。「クラウド保存」にログインすると、HTML がサーバーに保存され、他のユーザーに共有できるようになります。'));
         if (Cloud.enabled()) {
           const tabs = el('div', { class: 'flex gap-2', role: 'tablist' });
           for (const [id, label] of [['mine', '自分が作成'], ['shared', '共有された']]) {
@@ -14283,25 +16051,36 @@ textarea { resize: none; }
       box.append(Form.sectionTitle('Agents API (サンドボックス実行)'));
 
       const info = el('div', { class: 'text-xs text-zinc-500 space-y-1' });
-      info.append(el('p', {}, '下のスイッチをオンにすると、新しく始める通常のチャット (Claude のモデルのみ。Gemini は対象外) や UserScript チャットを Claude の Agents API (Managed Agents) で実行します。オフのときは Messages API で実行し、会話はこのデバイスに保存します。通常のチャットの切り替えは、チャット画面のモデルボタンからもできます。'));
-      info.append(el('p', {}, 'UserScript チャットでは、エージェントは Anthropic のクラウド上のサンドボックス (bash・Node.js・Python・curl・Playwright + Chromium など) で、作ったスクリプトを実際に動かして確認しながら作業します。ページの調査は今までどおりこのタブで行います。'));
-      info.append(el('p', {}, 'どちらのチャットでも、エージェントは既定のツール (サンドボックスでの bash・ファイル操作、Web 検索、URL の取得) をすべて使えます。自動で安全と判断できない操作は、実行前に確認ダイアログを表示します。作成済みの会話も、次に送信したときに同じツール構成に切り替わります。'));
-      info.append(el('p', {}, '「一般」タブの Claude API キーを使います。料金はトークン代と、エージェントが動いている間のサンドボックス稼働料金 ($0.08/時間) です。待機中は稼働料金はかかりません。'));
-      info.append(el('p', {}, '会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
-      info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。サンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
+      info.append(el('p', {}, '下のスイッチをオンにすると、新しく始める通常のチャットや UserScript チャットを Agents API (Claude の Managed Agents または Gemini の Managed Agents) で実行します。どちらになるかは、使うモデルで決まります。オフのときは通常の API (Claude の Messages API / Gemini API) で実行し、会話はこのデバイスに保存します。通常のチャットの切り替えは、チャット画面のモデルボタンからもできます。'));
+      info.append(el('p', {}, 'UserScript チャットでは、エージェントは Anthropic / Google のクラウド上のサンドボックス (bash・Node.js・Python・curl・Playwright + Chromium など) で、作ったスクリプトを実際に動かして確認しながら作業します。ページの調査は今までどおりこのタブで行います。'));
+      info.append(el('p', {}, 'どちらのチャットでも、エージェントは既定のツール (サンドボックスでの bash・ファイル操作、Web 検索、URL の取得) をすべて使えます。Claude では、自動で安全と判断できない操作の実行前に確認ダイアログを表示します。Claude の作成済みの会話は、次に送信したときに最新のツール構成に切り替わります。'));
+      info.append(el('p', {}, '「一般」タブの API キーを使います。Claude の料金はトークン代と、エージェントが動いている間のサンドボックス稼働料金 ($0.08/時間) です。待機中は稼働料金はかかりません。Gemini の料金はトークン代 (と、無料枠を超えた Google 検索の料金) で、サンドボックスはプレビュー期間中は無料です。'));
+      info.append(el('p', {}, 'Claude の会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。「クラウド保存」に同じアカウントでログインし、同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
+      info.append(el('p', {}, 'API キーをほかの人と共有している場合: 会話には「クラウド保存」のユーザー ID を記録し、一覧には自分の会話だけを表示します。所有者の記録がない以前の会話は、その会話を始めたデバイスで設定の「会話履歴」を開くと自分のものとして記録され、他のデバイスの一覧にも出るようになります。これは表示上の絞り込みで、同じワークスペース (Gemini は同じプロジェクト) の API キーを持つ人は、API を使えば会話を読めます。見られたくない場合は、API キーのワークスペースやプロジェクトを人ごとに分けてください。'));
+      info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。Claude のサンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
       info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・共有・コピー・保存できます。作った HTML は「アーティファクト」タブにもまとまります。'));
-      info.append(el('p', {}, 'HTML は Tailwind CSS でスタイルを付け、画像は HTML の中に埋め込むよう指示しています。エージェントは必要に応じて端末の情報 (端末の種類・画面と表示領域の大きさ・ダークモードの設定・言語など) を取得し (get_device_info ツール)、スマートフォンならスマホ向けのレイアウトで HTML を作ります。端末の情報は Anthropic の API に送られます。'));
+      info.append(el('p', {}, 'HTML は Tailwind CSS でスタイルを付け、画像は HTML の中に埋め込むよう指示しています。エージェントは必要に応じて端末の情報 (端末の種類・画面と表示領域の大きさ・ダークモードの設定・言語など) を取得し (get_device_info ツール)、スマートフォンならスマホ向けのレイアウトで HTML を作ります。端末の情報は、使っているモデルの API (Anthropic / Google) に送られます。'));
       info.append(el('p', {}, '図やグラフは Canvas / WebGL で描き、美しさと高いパフォーマンス (なめらかな動き・軽い表示) を両立するよう指示しています。エージェントは、プロが作った同種の図を Web で探して参考にすることがあり、その場合は参考にしたページを回答で伝えます。'));
-      info.append(el('p', {}, `サンドボックスには、標準で入っている Node.js・Python・curl などに加えて、次のパッケージを入れます: ${Object.entries(AgentsMode.ENV_PACKAGES).map(([k, v]) => `${k} (${v.join(', ')})`).join('、')}。このアプリで作成済みの環境には次に新しい会話を始めたときに追加し、作成済みの会話のサンドボックスは変わりません。このアプリ以外で作成した環境は変更しません。`));
+      info.append(el('p', {}, `Claude のサンドボックスには、標準で入っている Node.js・Python・curl などに加えて、次のパッケージを入れます: ${Object.entries(AgentsMode.ENV_PACKAGES).map(([k, v]) => `${k} (${v.join(', ')})`).join('、')}。このアプリで作成済みの環境には次に新しい会話を始めたときに追加し、作成済みの会話のサンドボックスは変わりません。このアプリ以外で作成した環境は変更しません。`));
       box.append(info);
 
-      if (!AgentsAPI.available()) {
-        box.append(el('p', { class: 'text-xs text-red-600 dark:text-red-400' }, 'この環境では GM_xmlhttpRequest が使えないため、Agents API モードは利用できません。'));
-        return box;
-      }
+      const geminiInfo = el('div', { class: 'text-xs text-zinc-500 space-y-1' });
+      geminiInfo.append(el('p', { class: 'font-semibold' }, 'Gemini のエージェントについて'));
+      geminiInfo.append(el('p', {}, `Google の汎用エージェント (Antigravity、プレビュー版) を使います。対応モデルは ${GEMINI_AGENT_MODELS.map((m) => m.display.replace(/^Gemini /, '')).join(' / ')} です。effort (推論の深さ) は指定できません。`));
+      geminiInfo.append(el('p', {}, '会話ごとに専用のエージェントとサンドボックスを Google 側に作ります。サーバー上の会話の記録は 55 日 (無料枠のキーでは 1 日)、サンドボックスは最後に使ってから 7 日で削除されるため、会話の記録はこのデバイス (「クラウド保存」にログインしていれば同期サーバー) にも保存します。期限が切れた会話も、保存してある内容を伝えて続けられます。'));
+      geminiInfo.append(el('p', {}, '「クラウド保存」に同じアカウントでログインし、同じプロジェクトの API キーを使う他のデバイスからも、記録が残っている間はメニューや会話履歴から開けます。チャットを削除すると、エージェント・サンドボックス・サーバー上の記録も削除します。'));
+      geminiInfo.append(el('p', {}, 'サンドボックス内の操作は、実行前の確認なしで行われます (このページでのコード実行は、今までどおり確認します)。Playwright や ESLint などの追加パッケージは、必要になったときにエージェントが入れます。画像以外の添付ファイルは、サンドボックスに保存して渡します。無料枠のキーでは、送った内容が Google の製品の改善に使われます。'));
+      box.append(geminiInfo);
 
-      box.append(Form.checkbox('通常のチャット (Claude のモデル) で Agents API を使う', s.agentsChatEnabled, (v) => {
-        s.agentsChatEnabled = v; Store.saveSettings();
+      if (!AgentsAPI.available()) {
+        box.append(el('p', { class: 'text-xs text-red-600 dark:text-red-400' }, 'この環境では GM_xmlhttpRequest が使えないため、Claude の Agents API は利用できません。Gemini は利用できます。'));
+      } else {
+        box.append(Form.checkbox('通常のチャット (Claude のモデル) で Agents API を使う', s.agentsChatEnabled, (v) => {
+          s.agentsChatEnabled = v; Store.saveSettings();
+        }));
+      }
+      box.append(Form.checkbox('通常のチャット (Gemini の対応モデル) で Agents API を使う', s.agentsGeminiChatEnabled, (v) => {
+        s.agentsGeminiChatEnabled = v; Store.saveSettings();
       }));
       box.append(Form.checkbox('UserScript 作成モードで Agents API を使う', s.agentsEnabled, (v) => {
         s.agentsEnabled = v; Store.saveSettings();
@@ -14311,7 +16090,7 @@ textarea { resize: none; }
       const modelWrap = el('div');
       modelWrap.append(Form.label('UserScript チャットのモデル'));
       modelWrap.append(Form.select(models.map((m) => ({ value: m.id, label: `${m.display} (${m.id})` })),
-        s.agentsModel, (v) => { s.agentsModel = v; Store.saveSettings(); }));
+        s.agentsModel, (v) => { s.agentsModel = v; Store.saveSettings(); paintEffort(); }));
       box.append(modelWrap);
 
       const effortWrap = el('div');
@@ -14323,12 +16102,14 @@ textarea { resize: none; }
         { value: 'xhigh', label: 'xhigh' },
         { value: 'max', label: 'max (最も深い・高コスト)' }
       ], s.agentsEffort, (v) => { s.agentsEffort = v; Store.saveSettings(); }));
-      effortWrap.append(el('p', { class: 'text-[11px] text-zinc-500 mt-1' }, 'モデルと effort はチャット画面のモデルボタンからも変更できます。変更は次に作成するセッションから反映されます。通常のチャットは、チャット画面で選んだモデルと、そのチャットの effort (既定はモデルを追加したときに選んだ値) を使います。'));
+      effortWrap.append(el('p', { class: 'text-[11px] text-zinc-500 mt-1' }, 'effort は Claude のモデルだけに使います。モデルと effort はチャット画面のモデルボタンからも変更できます。変更は次に作成するセッションから反映されます。通常のチャットは、チャット画面で選んだモデルと、そのチャットの effort (既定はモデルを追加したときに選んだ値) を使います。'));
       box.append(effortWrap);
+      const paintEffort = () => effortWrap.classList.toggle('hidden', AgentsClient.ofModel(s.agentsModel) === GeminiAgentsAPI);
+      paintEffort();
 
       const budgetNote = el('p', { class: 'text-[11px] text-zinc-500 mt-1' });
       const paintBudget = () => {
-        budgetNote.textContent = `1 セッションあたり ${AgentsMode.formatCost(AgentsMode.budgetCents())} を上限に設定します (API はドル建てのため換算)。上限に達するとエージェントは一時停止し、上限を引き上げて続けるか確認します。上限の判定はモデル呼び出しの前に行われるため、最後の 1 回分だけ上限をわずかに超えることがあります。`;
+        budgetNote.textContent = `1 セッションあたり ${AgentsMode.formatCost(AgentsMode.budgetCents())} を上限に設定します (API はドル建てのため換算)。上限に達するとエージェントは一時停止し、上限を引き上げて続けるか確認します。上限の判定はモデル呼び出しの前に行われるため、最後の 1 回分だけ上限をわずかに超えることがあります。Gemini の API には金額の上限がないため、残りの金額をトークン数に換算して上限にします。Gemini の費用は公開価格からの推定で、Google 検索の料金は含みません (無料枠でも有料枠の価格で計算します)。`;
       };
       const budgetRow = el('div', { class: 'grid grid-cols-2 gap-2' });
       const budgetCol = el('div');
@@ -14359,7 +16140,7 @@ textarea { resize: none; }
       ], s.agentsTransport || 'auto', (v) => { s.agentsTransport = v; Store.saveSettings(); }));
       box.append(transWrap);
 
-      box.append(this.agentsResources());
+      if (AgentsAPI.available()) box.append(this.agentsResources());
       return box;
     },
 
@@ -14372,8 +16153,8 @@ textarea { resize: none; }
       const AUTO = '';
       const NEW = '__new__';
       const KINDS = [
-        { kind: 'userscript', title: 'エージェント (UserScript 作成)' },
-        { kind: 'chat', title: 'エージェント (チャット)' }
+        { kind: 'userscript', title: 'Claude のエージェント (UserScript 作成)' },
+        { kind: 'chat', title: 'Claude のエージェント (チャット)' }
       ];
       const wrap = el('div', { class: 'space-y-3' });
       const agents = { userscript: null, chat: null };
@@ -14479,7 +16260,7 @@ textarea { resize: none; }
           wrap.append(picker(title, agents[kind], s[AgentsMode.profile(kind).keys.id], agentLabel, onAgent(kind),
             '自動 (このアプリで作成済みのものを使い、なければ作成)'));
         }
-        wrap.append(picker('環境 (サンドボックス)', envs, s.agentsEnvironmentId, envLabel, onEnv,
+        wrap.append(picker('Claude の環境 (サンドボックス)', envs, s.agentsEnvironmentId, envLabel, onEnv,
           '自動 (このアプリで作成済みのものを使い、なければ作成)'));
         wrap.append(el('p', { class: 'text-[11px] text-zinc-500' },
           '同じワークスペースの API キーを使う他のデバイスと、同じエージェント・環境を共有できます。エージェントの設定は、そのエージェントを最後に更新したものより新しいバージョンのスクリプトからだけ更新されます。古いバージョンのスクリプトは、エージェントを書き換えずに自分の設定でセッションを実行します。'));
@@ -14488,7 +16269,7 @@ textarea { resize: none; }
           const k = AgentsMode.profile(kind).keys;
           ids.append(el('div', {}, `使用中の${title}: ${s[k.id] ? `${s[k.id]} (v${s[k.version]})` : '(未決定 — 次の実行時に決定)'}`));
         }
-        ids.append(el('div', {}, `使用中の環境: ${s.agentsEnvironmentId || '(未決定 — 次の実行時に決定)'}`));
+        ids.append(el('div', {}, `使用中の Claude の環境: ${s.agentsEnvironmentId || '(未決定 — 次の実行時に決定)'}`));
         wrap.append(ids);
         if (note) wrap.append(el('p', { class: 'text-[11px] text-red-600 dark:text-red-400' }, note));
         const btn = Form.btn(busy ? '読み込み中…' : (envs ? '一覧を再読み込み' : '一覧を読み込む'), () => { if (!busy) load(); },
@@ -14663,7 +16444,7 @@ textarea { resize: none; }
           convs += (d.conversations || []).length;
           try { recBytes += new Blob([JSON.stringify(Store.recordOf(d).record)]).size; } catch {}
           for (const c of d.conversations || []) {
-            if (!c || AgentsMode.isRemote(c)) continue;
+            if (!c || AgentsMode.catalogOnly(c)) continue;
             for (const m of c.messages || []) {
               for (const a of (m && m.attachments) || []) {
                 if (!a) continue;
