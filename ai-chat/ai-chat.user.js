@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.6.0
+// @version      3.7.0
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude chats can optionally run on the Agents API, keeping transcripts server-side and shared across devices. Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude のチャットは Agents API でも実行でき、その場合は会話をサーバー側に保存して他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -2368,16 +2368,18 @@
       return this._token;
     },
 
-    async call(method, path, body, { token, base, headers: extra } = {}) {
+    // `raw`: resolve to the response's text instead of its parsed JSON.
+    async call(method, path, body, { token, base, headers: extra, raw = false } = {}) {
       if (!_gmXhr) throw new Error('この環境では GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。');
       const t = token !== undefined ? token : await this.token();
       const headers = Object.assign({ accept: 'application/json' }, extra || {});
       if (t) headers.authorization = `Bearer ${t}`;
-      if (body !== undefined) headers['content-type'] = 'application/json';
+      if (body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json';
       const r = await gmRequest({
         method, url: (base || this.url()) + path, headers,
         body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body))
       });
+      if (raw && r.status >= 200 && r.status < 300) return r.responseText || '';
       let data = null;
       try { data = r.responseText ? JSON.parse(r.responseText) : null; } catch { data = null; }
       if (r.status >= 200 && r.status < 300) return data;
@@ -2424,6 +2426,8 @@
         console.warn('[aicx] first settings sync failed; retrying later:', e);
         SettingsSync.schedule(SettingsSync.RETRY_MS);
       }
+      // Signed in from the page of a shared HTML: open it.
+      Artifacts.bootShare().catch((e) => console.warn('[aicx] could not open the shared HTML:', e));
     },
     // Forgets the account on this device. What the Worker holds stays there
     // (the same token signs in again); the conversations only it had are
@@ -2717,6 +2721,7 @@
     // Uploads all history this device keeps in storage (the first sign-in on
     // a device that already has some, or a retry after errors).
     async migrate() {
+      Artifacts.flush().catch((e) => console.warn('[aicx] could not upload HTML:', e));
       await Store.loadAllDomains();
       return this.flush();
     },
@@ -3610,7 +3615,7 @@
   //    precompiled path above.
   // ------------------------------------------------------------------------
   /* @TAILWIND_CSS_START */
-  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.h-full{height:100%}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-0{min-height:0}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-200:is(.dark *){--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:text-zinc-900:is(.dark *){--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
+  const TAILWIND_CSS = `.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.\\!visible{visibility:visible!important}.visible{visibility:visible}.invisible{visibility:hidden}.collapse{visibility:collapse}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.bottom-4{bottom:1em}.bottom-full{bottom:100%}.left-0{left:0}.left-1{left:.25em}.left-1\\/2{left:50%}.z-20{z-index:20}.mx-3{margin-left:.75em;margin-right:.75em}.my-1{margin-top:.25em;margin-bottom:.25em}.my-2{margin-top:.5em;margin-bottom:.5em}.my-3{margin-top:.75em;margin-bottom:.75em}.mb-1{margin-bottom:.25em}.mb-2{margin-bottom:.5em}.mb-3{margin-bottom:.75em}.ml-5{margin-left:1.25em}.mr-1{margin-right:.25em}.mr-2{margin-right:.5em}.mt-0{margin-top:0}.mt-0\\.5{margin-top:.125em}.mt-1{margin-top:.25em}.mt-1\\.5{margin-top:.375em}.mt-2{margin-top:.5em}.mt-3{margin-top:.75em}.mt-4{margin-top:1em}.line-clamp-2{-webkit-line-clamp:2}.line-clamp-2,.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}.line-clamp-3{-webkit-line-clamp:3}.\\!block{display:block!important}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.grid{display:grid}.contents{display:contents}.hidden{display:none}.h-1{height:.25em}.h-10{height:2.5em}.h-3{height:.75em}.h-3\\.5{height:.875em}.h-4{height:1em}.h-5{height:1.25em}.h-6{height:1.5em}.h-64{height:16em}.h-7{height:1.75em}.h-8{height:2em}.h-9{height:2.25em}.h-auto{height:auto}.h-full{height:100%}.max-h-40{max-height:10em}.max-h-64{max-height:16em}.max-h-80{max-height:20em}.max-h-96{max-height:24em}.max-h-\\[160px\\]{max-height:160px}.max-h-\\[85dvh\\]{max-height:85dvh}.min-h-0{min-height:0}.min-h-\\[40px\\]{min-height:40px}.w-10{width:2.5em}.w-24{width:6em}.w-3{width:.75em}.w-3\\.5{width:.875em}.w-4{width:1em}.w-5{width:1.25em}.w-6{width:1.5em}.w-7{width:1.75em}.w-72{width:18em}.w-8{width:2em}.w-9{width:2.25em}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\\[220px\\]{min-width:220px}.min-w-\\[80px\\]{min-width:80px}.max-w-2xl{max-width:42em}.max-w-\\[160px\\]{max-width:160px}.max-w-\\[200px\\]{max-width:200px}.max-w-\\[85\\%\\]{max-width:85%}.max-w-\\[90\\%\\]{max-width:90%}.max-w-full{max-width:100%}.max-w-lg{max-width:32em}.max-w-sm{max-width:24em}.max-w-xl{max-width:36em}.flex-1{flex:1 1 0%}.flex-shrink,.shrink{flex-shrink:1}.shrink-0{flex-shrink:0}.grow{flex-grow:1}.border-collapse{border-collapse:collapse}.-translate-x-1{--tw-translate-x:-0.25em}.-translate-x-1,.-translate-x-1\\/2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-x-1\\/2{--tw-translate-x:-50%}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.cursor-zoom-in{cursor:zoom-in}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.select-all{-webkit-user-select:all;-moz-user-select:all;user-select:all}.resize{resize:both}.list-decimal{list-style-type:decimal}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-6{grid-template-columns:repeat(6,minmax(0,1fr))}.grid-cols-\\[auto_1fr\\]{grid-template-columns:auto 1fr}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-start{justify-content:flex-start}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.gap-1{gap:.25em}.gap-2{gap:.5em}.gap-3{gap:.75em}.gap-x-3{-moz-column-gap:.75em;column-gap:.75em}.gap-y-1{row-gap:.25em}.space-y-0>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0px*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0px*var(--tw-space-y-reverse))}.space-y-0\\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125em*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25em*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5em*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75em*var(--tw-space-y-reverse))}.space-y-6>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5em*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5em*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-zinc-100>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(244 244 245/var(--tw-divide-opacity,1))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25em}.rounded-2xl{border-radius:1em}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5em}.rounded-md{border-radius:.375em}.rounded-xl{border-radius:.75em}.rounded-r-lg{border-top-right-radius:.5em;border-bottom-right-radius:.5em}.rounded-t-2xl{border-top-left-radius:1em;border-top-right-radius:1em}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-b-2{border-bottom-width:2px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254/var(--tw-border-opacity,1))}.border-indigo-500{--tw-border-opacity:1;border-color:rgb(99 102 241/var(--tw-border-opacity,1))}.border-indigo-600{--tw-border-opacity:1;border-color:rgb(79 70 229/var(--tw-border-opacity,1))}.border-transparent{border-color:transparent}.border-zinc-100{--tw-border-opacity:1;border-color:rgb(244 244 245/var(--tw-border-opacity,1))}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231/var(--tw-border-opacity,1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-amber-600{--tw-bg-opacity:1;background-color:rgb(217 119 6/var(--tw-bg-opacity,1))}.bg-amber-900{--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.bg-black\\/30{background-color:rgba(0,0,0,.3)}.bg-black\\/40{background-color:rgba(0,0,0,.4)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255/var(--tw-bg-opacity,1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229/var(--tw-bg-opacity,1))}.bg-indigo-900{--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38/var(--tw-bg-opacity,1))}.bg-red-900{--tw-bg-opacity:1;background-color:rgb(127 29 29/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-white\\/70{background-color:hsla(0,0%,100%,.7)}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.bg-zinc-200{--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.bg-zinc-300{--tw-bg-opacity:1;background-color:rgb(212 212 216/var(--tw-bg-opacity,1))}.bg-zinc-50{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.bg-zinc-700{--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0{padding:0}.p-1{padding:.25em}.p-2{padding:.5em}.p-3{padding:.75em}.p-4{padding:1em}.p-8{padding:2em}.px-1{padding-left:.25em;padding-right:.25em}.px-1\\.5{padding-left:.375em;padding-right:.375em}.px-2{padding-left:.5em;padding-right:.5em}.px-2\\.5{padding-left:.625em;padding-right:.625em}.px-3{padding-left:.75em;padding-right:.75em}.px-4{padding-left:1em;padding-right:1em}.py-0{padding-top:0;padding-bottom:0}.py-0\\.5{padding-top:.125em;padding-bottom:.125em}.py-1{padding-top:.25em;padding-bottom:.25em}.py-1\\.5{padding-top:.375em;padding-bottom:.375em}.py-2{padding-top:.5em;padding-bottom:.5em}.py-2\\.5{padding-top:.625em;padding-bottom:.625em}.py-3{padding-top:.75em;padding-bottom:.75em}.py-4{padding-top:1em;padding-bottom:1em}.py-8{padding-top:2em;padding-bottom:2em}.pb-1{padding-bottom:.25em}.pb-2{padding-bottom:.5em}.pb-3{padding-bottom:.75em}.pl-3{padding-left:.75em}.pl-6{padding-left:1.5em}.pr-1{padding-right:.25em}.pr-1\\.5{padding-right:.375em}.pt-0{padding-top:0}.pt-0\\.5{padding-top:.125em}.pt-1{padding-top:.25em}.pt-2{padding-top:.5em}.pt-3{padding-top:.75em}.pt-4{padding-top:1em}.text-left{text-align:left}.text-center{text-align:center}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.text-\\[0\\.85em\\]{font-size:.85em}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:16px;line-height:24px}.text-lg{font-size:18px;line-height:28px}.text-sm{font-size:14px;line-height:20px}.text-xl{font-size:20px;line-height:28px}.text-xs{font-size:12px;line-height:16px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.italic{font-style:italic}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-600{--tw-text-opacity:1;color:rgb(37 99 235/var(--tw-text-opacity,1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229/var(--tw-text-opacity,1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-inherit{color:inherit}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.text-zinc-300{--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.text-zinc-700{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42/var(--tw-text-opacity,1))}.text-zinc-900{--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-80{opacity:.8}.shadow{--tw-shadow:0 1px 3px 0 rgba(0,0,0,.1),0 1px 2px -1px rgba(0,0,0,.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color),0 1px 2px -1px var(--tw-shadow-color)}.shadow,.shadow-2xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.empty\\:hidden:empty{display:none}.hover\\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255/var(--tw-bg-opacity,1))}.hover\\:bg-red-50:hover{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-100:hover{--tw-bg-opacity:1;background-color:rgb(244 244 245/var(--tw-bg-opacity,1))}.hover\\:bg-zinc-50:hover{--tw-bg-opacity:1;background-color:rgb(250 250 250/var(--tw-bg-opacity,1))}.hover\\:text-red-500:hover{--tw-text-opacity:1;color:rgb(239 68 68/var(--tw-text-opacity,1))}.hover\\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.hover\\:text-zinc-600:hover{--tw-text-opacity:1;color:rgb(82 82 91/var(--tw-text-opacity,1))}.hover\\:text-zinc-700:hover{--tw-text-opacity:1;color:rgb(63 63 70/var(--tw-text-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:opacity-50:disabled{opacity:.5}.dark\\:divide-zinc-800:is(.dark *)>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(39 39 42/var(--tw-divide-opacity,1))}.dark\\:border-amber-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(180 83 9/var(--tw-border-opacity,1))}.dark\\:border-indigo-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(55 48 163/var(--tw-border-opacity,1))}.dark\\:border-zinc-600:is(.dark *){--tw-border-opacity:1;border-color:rgb(82 82 91/var(--tw-border-opacity,1))}.dark\\:border-zinc-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(63 63 70/var(--tw-border-opacity,1))}.dark\\:border-zinc-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(39 39 42/var(--tw-border-opacity,1))}.dark\\:bg-amber-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(120 53 15/var(--tw-bg-opacity,1))}.dark\\:bg-amber-900\\/30:is(.dark *){background-color:rgba(120,53,15,.3)}.dark\\:bg-emerald-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(49 46 129/var(--tw-bg-opacity,1))}.dark\\:bg-indigo-900\\/30:is(.dark *){background-color:rgba(49,46,129,.3)}.dark\\:bg-indigo-900\\/40:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:bg-red-900\\/30:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:bg-zinc-200:is(.dark *){--tw-bg-opacity:1;background-color:rgb(228 228 231/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-600:is(.dark *){--tw-bg-opacity:1;background-color:rgb(82 82 91/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-700:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-800\\/50:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:bg-zinc-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(24 24 27/var(--tw-bg-opacity,1))}.dark\\:bg-zinc-900\\/40:is(.dark *){background-color:rgba(24,24,27,.4)}.dark\\:text-amber-100:is(.dark *){--tw-text-opacity:1;color:rgb(254 243 199/var(--tw-text-opacity,1))}.dark\\:text-amber-200:is(.dark *){--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.dark\\:text-amber-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.dark\\:text-blue-400:is(.dark *){--tw-text-opacity:1;color:rgb(96 165 250/var(--tw-text-opacity,1))}.dark\\:text-emerald-200:is(.dark *){--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.dark\\:text-indigo-200:is(.dark *){--tw-text-opacity:1;color:rgb(199 210 254/var(--tw-text-opacity,1))}.dark\\:text-indigo-300:is(.dark *){--tw-text-opacity:1;color:rgb(165 180 252/var(--tw-text-opacity,1))}.dark\\:text-indigo-400:is(.dark *){--tw-text-opacity:1;color:rgb(129 140 248/var(--tw-text-opacity,1))}.dark\\:text-red-300:is(.dark *){--tw-text-opacity:1;color:rgb(252 165 165/var(--tw-text-opacity,1))}.dark\\:text-red-400:is(.dark *){--tw-text-opacity:1;color:rgb(248 113 113/var(--tw-text-opacity,1))}.dark\\:text-zinc-100:is(.dark *){--tw-text-opacity:1;color:rgb(244 244 245/var(--tw-text-opacity,1))}.dark\\:text-zinc-200:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}.dark\\:text-zinc-300:is(.dark *){--tw-text-opacity:1;color:rgb(212 212 216/var(--tw-text-opacity,1))}.dark\\:text-zinc-400:is(.dark *){--tw-text-opacity:1;color:rgb(161 161 170/var(--tw-text-opacity,1))}.dark\\:text-zinc-500:is(.dark *){--tw-text-opacity:1;color:rgb(113 113 122/var(--tw-text-opacity,1))}.dark\\:text-zinc-900:is(.dark *){--tw-text-opacity:1;color:rgb(24 24 27/var(--tw-text-opacity,1))}.dark\\:hover\\:bg-indigo-900\\/40:hover:is(.dark *){background-color:rgba(49,46,129,.4)}.dark\\:hover\\:bg-red-900\\/30:hover:is(.dark *){background-color:rgba(127,29,29,.3)}.dark\\:hover\\:bg-zinc-700:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(63 63 70/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(39 39 42/var(--tw-bg-opacity,1))}.dark\\:hover\\:bg-zinc-800\\/50:hover:is(.dark *){background-color:rgba(39,39,42,.5)}.dark\\:hover\\:bg-zinc-800\\/60:hover:is(.dark *){background-color:rgba(39,39,42,.6)}.dark\\:hover\\:text-zinc-200:hover:is(.dark *){--tw-text-opacity:1;color:rgb(228 228 231/var(--tw-text-opacity,1))}@media (min-width:640px){.sm\\:mx-auto{margin-left:auto;margin-right:auto}.sm\\:my-4{margin-top:1em}.sm\\:mb-4,.sm\\:my-4{margin-bottom:1em}.sm\\:h-\\[calc\\(100dvh-2em\\)\\]{height:calc(100dvh - 2em)}.sm\\:max-w-4xl{max-width:56em}.sm\\:max-w-5xl{max-width:64em}.sm\\:max-w-6xl{max-width:72em}.sm\\:items-stretch{align-items:stretch}.sm\\:rounded-2xl{border-radius:1em}}`;
   /* @TAILWIND_CSS_END */
 
   const BASE_CSS = `
@@ -3802,6 +3807,7 @@ textarea { resize: none; }
       wrench:  '<path d="M20 5.5a5 5 0 0 1-6.6 6.6L6.3 19.2a2 2 0 0 1-2.8-2.8l7.1-7.1A5 5 0 0 1 17.2 2.7l-3 3 2.1 2.1 3-3c.4.5.7 1.1.7 1.7Z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/>',
       play:    '<path d="M8 5.5v13l11-6.5-11-6.5Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/>',
       upload:  '<path d="M12 21V9m0 0 4 4m-4-4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/>',
+      share:   '<circle cx="18" cy="5" r="2.6" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="6" cy="12" r="2.6" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="18" cy="19" r="2.6" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M8.3 10.7l7.4-4.4M8.3 13.3l7.4 4.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
       warn:    '<path d="M12 3.5 22 20H2L12 3.5Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M12 10v4M12 17v.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
       cursor:  '<path d="M5 3.5 18.5 10l-6 1.8L10 18 5 3.5Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M13 13l5.5 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
       expand:  '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -4296,7 +4302,8 @@ textarea { resize: none; }
     // Opens the viewer. Returns { settled(), close() }: settled() resolves,
     // once the document has loaded and had SETTLE_MS to run (or the viewer
     // was closed, or LOAD_TIMEOUT_MS passed), with what the probe reported.
-    async open({ html, title }) {
+    // `subtitle`: a line under the title in the bar (who shared the HTML).
+    async open({ html, title, subtitle }) {
       this.close();
       await UI.ensureTailwindLoaded();
       const name = String(title || '').trim() || this.titleOf(html) || 'HTML';
@@ -4326,7 +4333,9 @@ textarea { resize: none; }
         style: { paddingTop: 'max(0.25em, env(safe-area-inset-top, 0px))' }
       });
       bar.append(el('span', { class: 'shrink-0 text-indigo-600 dark:text-indigo-300' }, [icon('window', 'w-4 h-4')]));
-      bar.append(el('div', { class: 'flex-1 min-w-0 px-1 text-sm font-semibold truncate' }, name));
+      const heading = el('div', { class: 'flex-1 min-w-0 px-1' }, [el('div', { class: 'text-sm font-semibold truncate' }, name)]);
+      if (subtitle) heading.append(el('div', { class: 'text-[11px] text-zinc-500 dark:text-zinc-400 truncate' }, subtitle));
+      bar.append(heading);
       const barBtn = (iconName, label, onClick) => {
         const b = el('button', {
           class: 'w-9 h-9 shrink-0 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center aicx-tap text-zinc-600 dark:text-zinc-300',
@@ -5975,7 +5984,7 @@ textarea { resize: none; }
         // the result, which carries its file id.
         const ca = call.args || {};
         if (call.name === 'show_html' && typeof ca.html === 'string' && ca.html.trim() && !ca.path) {
-          frag.appendChild(AgentsMode.renderHtmlCard({ html: ca.html, title: ca.title }));
+          frag.appendChild(AgentsMode.renderHtmlCard({ id: call.id, html: ca.html, title: ca.title, createdAt: msg.createdAt }));
           continue;
         }
         let detail;
@@ -6008,7 +6017,7 @@ textarea { resize: none; }
         // call), then what the viewer found, if anything.
         if (fr.name === 'show_html' && fr.response && fr.response.shown) {
           const r = fr.response;
-          if (r.file_id) frag.appendChild(AgentsMode.renderHtmlCard({ file_id: r.file_id, path: r.path, title: r.title, bytes: r.bytes }));
+          if (r.file_id) frag.appendChild(AgentsMode.renderHtmlCard({ id: fr.id, file_id: r.file_id, path: r.path, title: r.title, bytes: r.bytes, createdAt: msg.createdAt }));
           const issues = [];
           if (r.scripts_blocked) issues.push('スクリプトがサイトの設定で止められました');
           else if (r.blocked_by_csp) issues.push(`サイトの設定で止められたもの ${r.blocked_by_csp.length} 件`);
@@ -6640,7 +6649,8 @@ textarea { resize: none; }
 - タブレットやパソコンなら、画面の広さを活かした複数カラムのレイアウトにしてよい。
 - show_html の結果に scripts_blocked や blocked_by_csp があれば、ユーザーが開いているサイトのセキュリティ設定で CDN やスクリプトが止められている。止められたものに合わせて直し、表示し直す:
   - blocked_by_csp だけのとき (CDN のファイルが止められ、HTML に書いたスクリプトは動く) は、CDN を使わず、ライブラリは esbuild でまとめて <script> に、Tailwind は tailwindcss コマンド (@tailwindcss/cli) で CSS にして <style> に埋め込む。blob: の画像が止められていたら data: URI にする。
-  - scripts_blocked のとき (スクリプトがまったく動かない) は、Canvas / WebGL と Blob への変換も使えない。スタイルは <style> に書く。図はサンドボックスの Chromium で描いて高解像度の画像 (PNG / WebP) に書き出し、data: URI を img の src に直接書いて埋め込む。`,
+  - scripts_blocked のとき (スクリプトがまったく動かない) は、Canvas / WebGL と Blob への変換も使えない。スタイルは <style> に書く。図はサンドボックスの Chromium で描いて高解像度の画像 (PNG / WebP) に書き出し、data: URI を img の src に直接書いて埋め込む。
+- 表示した HTML は、ユーザーが設定画面の「アーティファクト」からいつでも開き直せる。ほかの人に見せたいと言われたら、チャットに残るカードの「共有」ボタン (同じ同期サーバーのユーザーに共有して URL を作る) を案内する。共有の操作はユーザーが行う。`,
 
     enabled() { return !!Store.settings.agentsEnabled; },
     // Plain chats run on the Agents API when the user switched it on and the
@@ -7128,10 +7138,10 @@ textarea { resize: none; }
       try {
         for (let i = 0; i < 2; i++) {
           try {
-            await AgentsAPI.deleteSession(sid);
+            await AgentsAPI.deleteSession(sid).catch((e) => { if (e.status !== 404) throw e; });
+            await Artifacts.forgetSession(sid);
             return;
           } catch (e) {
-            if (e.status === 404) return;
             // A running session can't be deleted yet: stop it, let it settle.
             if (i === 0 && (e.status === 400 || e.status === 409)) {
               await AgentsAPI.sendEvents(sid, [{ type: 'user.interrupt' }]).catch(() => {});
@@ -7306,7 +7316,7 @@ textarea { resize: none; }
     // page's CSP blocked, script errors, files that failed to load. The
     // response never repeats the HTML: the chat's card for inline HTML is
     // built from the call (renderCalls), for a file from the response.
-    async showHtml(args, { sid }) {
+    async showHtml(args, { sid, callId, host }) {
       const title = String(args.title || '').trim().slice(0, 120) || undefined;
       try {
         if (args.html && args.path) return { error: 'html と path はどちらか一方だけ指定してください。' };
@@ -7330,6 +7340,8 @@ textarea { resize: none; }
         if (!html.trim()) return { error: 'HTML が空です。' };
         if (out.bytes > this.HTML_MAX_BYTES) return { error: `HTML が大きすぎます (${HtmlViewer.formatBytes(out.bytes)}。上限は ${HtmlViewer.formatBytes(this.HTML_MAX_BYTES)})。` };
         const view = await HtmlViewer.open({ html, title });
+        Artifacts.record(Artifacts.entryOf({ id: callId, title, html, path: out.path, fileId: out.file_id, bytes: out.bytes, sid, host }), html)
+          .catch((e) => console.warn('[aicx] could not store the HTML on the Worker yet:', e));
         const found = await view.settled();
         return Object.assign(out, HtmlViewer.report(found, html));
       } catch (e) {
@@ -7436,9 +7448,10 @@ textarea { resize: none; }
     },
 
     // The chat's card for a show_html call: its title and size, and buttons
-    // to show it again over the page, copy the source or save it as a file.
-    // `src` is { html, title } (inline HTML, from the call) or { file_id,
-    // path, title, bytes } (a sandbox file, from the result).
+    // to show it again over the page, share it, copy the source or save it as
+    // a file. `src` is { html, title } (inline HTML, from the call) or
+    // { file_id, path, title, bytes } (a sandbox file, from the result), with
+    // the call's `id` and `createdAt` when it can be shared.
     renderHtmlCard(src) {
       const inline = typeof src.html === 'string';
       const fileName = src.path ? String(src.path).split('/').pop() : '';
@@ -7484,7 +7497,23 @@ textarea { resize: none; }
           UserScriptMode.downloadScript(`${base}.html`, await getHtml());
         } catch (e) { fail(e); }
       });
-      row.append(show, copy, save);
+      row.append(show);
+      if (src.id) {
+        const share = el('button', { class: second, type: 'button' });
+        share.append(icon('share', 'w-3.5 h-3.5'), el('span', {}, '共有'));
+        share.addEventListener('click', async () => {
+          try {
+            const entry = Artifacts.entryOf({
+              id: src.id, title: src.title, html: inline ? src.html : '', path: src.path, fileId: src.file_id, bytes,
+              sid: ChatPanel.conv && ChatPanel.conv.agent && ChatPanel.conv.agent.sessionId, host: ChatPanel.host, createdAt: src.createdAt
+            });
+            if (inline) Artifacts.keep(src.id, Promise.resolve(src.html));
+            await Artifacts.shareDialog(entry);
+          } catch (e) { UI.toast(`共有できませんでした: ${(e && e.message) || e}`, 'error'); }
+        });
+        row.append(share);
+      }
+      row.append(copy, save);
       card.append(row);
       return card;
     },
@@ -8046,7 +8075,7 @@ textarea { resize: none; }
           const problem = Claude.validateInput(this.htmlTool().input_schema, call.args);
           response = problem
             ? { error: `ツール入力が不正です: ${problem}` }
-            : await this.showHtml(call.args, { sid: t.sid });
+            : await this.showHtml(call.args, { sid: t.sid, callId: call.id, host });
         } else if (call.name === 'get_device_info') {
           try { response = this.deviceInfo(); } catch (e) { response = { error: (e && e.message) || String(e) }; }
         } else {
@@ -12810,6 +12839,611 @@ textarea { resize: none; }
   };
 
   // =========================================================================
+  // 14.2 Artifacts: the HTML made in chats (Settings → アーティファクト)
+  // =========================================================================
+  //
+  // Every HTML the agent shows (show_html) is listed here, so it can be
+  // opened again without looking for the chat it was made in.
+  //
+  //   - Signed in to cloud storage, the HTML goes up to the storage Worker as
+  //     soon as it is shown. The list comes from there: the same on every
+  //     device, and independent of the chat, which can be deleted.
+  //   - Until it is there (not signed in, offline) this device keeps an index
+  //     entry only, under one KV key, since GM storage is loaded into every
+  //     page: which session made it, and which call or file it was. The HTML
+  //     is read back from the session, so it goes when the chat does.
+  //
+  // An artifact's id is the id of the call that showed it, the same on every
+  // device.
+  //
+  // Sharing: the owner picks users of the same Worker (or everyone on it) and
+  // gets a URL, <Worker>/s/<id>. The page there holds no data. In the
+  // recipient's browser this script recognizes the URL (bootShare), asks the
+  // Worker for the share with the recipient's own token and opens the HTML
+  // over the page.
+  const Artifacts = {
+    KEY: 'artifacts',
+    // Index entries kept on this device; the oldest make room.
+    MAX_LOCAL: 200,
+    PAGE: 50,
+    // Sessions read at a time by importPast.
+    IMPORT_PARALLEL: 4,
+    SHARE_PATH_RE: /^\/s\/([A-Za-z0-9_-]{1,100})\/?$/,
+    _chain: Promise.resolve(),
+    _flushing: Promise.resolve(),
+    _view: 'mine',
+    _query: '',
+
+    // ---- this device's index -------------------------------------------------
+    // Entries: { id, title, name, host, bytes, sid, fileId, createdAt }.
+    async local() {
+      const list = await KV.get(this.KEY, null);
+      return Array.isArray(list) ? list.filter((a) => a && a.id) : [];
+    },
+    // Read afresh for each change (other tabs write it too), one at a time.
+    updateLocal(fn) {
+      const run = this._chain.then(async () => {
+        const next = fn(await this.local()).sort((a, b) => b.createdAt - a.createdAt).slice(0, this.MAX_LOCAL);
+        if (next.length) await KV.set(this.KEY, next); else await KV.del(this.KEY);
+      });
+      this._chain = run.catch(() => {});
+      return run;
+    },
+    addLocal(entries) {
+      const ids = new Set(entries.map((a) => a.id));
+      return this.updateLocal((list) => list.filter((a) => !ids.has(a.id)).concat(entries));
+    },
+    removeLocal(id) { return this.updateLocal((list) => list.filter((a) => a.id !== id)); },
+    // The session is gone, and with it the HTML this device only had there.
+    forgetSession(sid) { return this.updateLocal((list) => list.filter((a) => a.sid !== sid)); },
+
+    // ---- HTML ----------------------------------------------------------------
+    // HTML read or shown during this page view, by artifact id (promises).
+    _html: new Map(),
+    keep(id, p) {
+      this._html.delete(id);
+      this._html.set(id, p);
+      while (this._html.size > 10) this._html.delete(this._html.keys().next().value);
+      return p;
+    },
+    htmlOf(a) {
+      const have = this._html.get(a.id);
+      if (have) return have;
+      const p = a.cloud
+        ? Cloud.call('GET', `/v1/artifacts/${encodeURIComponent(a.id)}`, undefined, { raw: true })
+        : this.fromSession(a);
+      p.catch(() => { if (this._html.get(a.id) === p) this._html.delete(a.id); });
+      return this.keep(a.id, p);
+    },
+    async fromSession(a) {
+      try {
+        if (a.fileId) return (await AgentsMode.loadHtml(a.fileId)).html;
+        const ev = (await AgentsAPI.listEvents(a.sid, null)).find((e) => e && e.id === a.id);
+        const html = ev && ev.input && ev.input.html;
+        if (html) return String(html);
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
+      throw new Error('この HTML を作った会話がサーバー上にないため、開けません (会話が削除された可能性があります)。');
+    },
+
+    // ---- storing ---------------------------------------------------------------
+    // Called when the agent has shown an HTML. In the index first: the page
+    // may go away before the upload is through.
+    async record(entry, html) {
+      this.keep(entry.id, Promise.resolve(html));
+      await this.store([{ entry, html }]);
+      // What an earlier try left behind.
+      await this.flush();
+    },
+    async store(found) {
+      await this.addLocal(found.map((x) => x.entry));
+      if (!Cloud.enabled()) return;
+      for (const { entry, html } of found) {
+        await this.upload(entry, html);
+        await this.removeLocal(entry.id);
+      }
+    },
+    async upload(a, html) {
+      const clip = (v, n) => String(v || '').slice(0, n);
+      await Cloud.call('PUT', `/v1/artifacts/${encodeURIComponent(a.id)}`, html, {
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-aicx-meta': encodeURIComponent(JSON.stringify({
+            title: clip(a.title || HtmlViewer.titleOf(html) || a.name || 'HTML', 200),
+            host: clip(a.host, 255), createdAt: a.createdAt || now()
+          }))
+        }
+      });
+    },
+    // Uploads what only this device's index has. An entry whose HTML can't
+    // be read any more stays listed; a failing Worker ends the pass (it
+    // throws) and the next one tries again.
+    flush() {
+      const run = this._flushing.then(async () => {
+        if (!Cloud.enabled()) return 0;
+        let n = 0;
+        for (const a of await this.local()) {
+          let html;
+          try { html = await this.htmlOf(a); } catch (e) { console.warn('[aicx] could not read an HTML to upload:', a.id, e); continue; }
+          await this.upload(a, html);
+          await this.removeLocal(a.id);
+          n++;
+        }
+        return n;
+      });
+      this._flushing = run.catch(() => {});
+      return run;
+    },
+    // A Worker from before artifacts existed answers these routes with its
+    // general "not found".
+    explain(e) {
+      if (e && e.status === 404 && e.data && e.data.error === 'not_found') {
+        return new Error('同期サーバー (Worker) が古いため、HTML の保存と共有を使えません。サーバーの管理者に、worker/README.md の「更新するとき」の手順で更新を依頼してください。');
+      }
+      return e;
+    },
+
+    // ---- HTML of earlier chats ---------------------------------------------------
+    // The HTML shown in a session, from its events: [{ entry, html }] (html
+    // only when the agent wrote it inline).
+    fromEvents(events, { sid, host }) {
+      const calls = new Map();
+      const out = [];
+      for (const ev of events || []) {
+        if (ev && ev.type === 'agent.custom_tool_use' && ev.name === 'show_html') calls.set(ev.id, ev);
+        if (!ev || ev.type !== 'user.custom_tool_result') continue;
+        const call = calls.get(ev.custom_tool_use_id);
+        if (!call) continue;
+        let r = null;
+        try { r = JSON.parse((ev.content || []).filter((b) => b && b.type === 'text').map((b) => b.text).join('')); } catch { /* not a result of ours */ }
+        if (!r || !r.shown) continue;
+        const html = !r.file_id && call.input && call.input.html ? String(call.input.html) : '';
+        if (!r.file_id && !html) continue;
+        out.push({ html, entry: this.entryOf({ id: call.id, title: r.title, html, path: r.path, fileId: r.file_id, bytes: r.bytes, sid, host, createdAt: AgentsMode.tsOf(call.processed_at) }) });
+      }
+      return out;
+    },
+    entryOf({ id, title, html, path, fileId, bytes, sid, host, createdAt }) {
+      return {
+        id, title: String(title || '').trim() || HtmlViewer.titleOf(html), name: path ? String(path).split('/').pop() : '',
+        host: host || '', bytes: Number(bytes) || 0, sid: sid || '', fileId: fileId || '', createdAt: createdAt || now()
+      };
+    },
+    // Lists the HTML of every Agents chat known here that is not listed yet
+    // (made before this list existed). Resolves to { added, failed }: failed
+    // counts the chats that could not be read.
+    async importPast(onProgress) {
+      if (RemoteHistory.available()) await RemoteHistory.refresh();
+      const known = new Set((await this.local()).map((a) => a.id));
+      if (Cloud.enabled()) {
+        for (let before = null, more = true; more;) {
+          const r = await this.fetchPage('artifacts', before, 200);
+          for (const a of r.items) known.add(a.id);
+          before = r.next;
+          more = !!before;
+        }
+      }
+      const sessions = new Map();
+      for (const e of AllHistory.entries()) if (e.c.agent && e.c.agent.sessionId) sessions.set(e.c.agent.sessionId, e.host);
+      const queue = [...sessions];
+      let done = 0;
+      let added = 0;
+      let failed = 0;
+      const work = async () => {
+        while (queue.length) {
+          const [sid, host] = queue.shift();
+          try {
+            let found = this.fromEvents(await AgentsAPI.listEvents(sid, null), { sid, host }).filter((x) => !known.has(x.entry.id));
+            if (Cloud.enabled()) {
+              for (const x of found) x.html = x.html || await this.htmlOf(x.entry).catch((e) => { console.warn('[aicx] could not read an HTML file:', x.entry.fileId, e); return ''; });
+              found = found.filter((x) => x.html);
+            }
+            if (found.length) {
+              // An upload that fails leaves them in this device's index.
+              await this.store(found).catch((e) => console.warn('[aicx] could not upload HTML:', e));
+              added += found.length;
+            }
+          } catch (e) {
+            if (e.status !== 404) { failed++; console.warn('[aicx] could not read a session for its HTML:', sid, e); }
+          }
+          onProgress(++done, sessions.size);
+        }
+      };
+      onProgress(0, sessions.size);
+      await Promise.all(Array.from({ length: this.IMPORT_PARALLEL }, work));
+      return { added, failed };
+    },
+
+    // ---- lists -----------------------------------------------------------------
+    // One page of the user's own ('artifacts') or of those shared with them
+    // ('shares'), newest first.
+    async fetchPage(what, before, limit = this.PAGE) {
+      let r;
+      try {
+        r = await Cloud.call('GET', `/v1/${what}?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`);
+      } catch (e) { throw this.explain(e); }
+      return { items: (r && r.items) || [], next: (r && r.next) || null };
+    },
+    async open(a) {
+      await HtmlViewer.open({ html: await this.htmlOf(a), title: a.title || a.name });
+    },
+    async openShare(id) {
+      const path = `/v1/shares/${encodeURIComponent(id)}`;
+      let share;
+      let html;
+      try {
+        share = (await Cloud.call('GET', path)).share;
+        html = await Cloud.call('GET', `${path}/content`, undefined, { raw: true });
+      } catch (e) { throw this.explain(e); }
+      const from = share.own ? 'あなたが共有した HTML' : `${share.owner} さんが共有`;
+      await HtmlViewer.open({ html, title: share.title, subtitle: from });
+      return { share, html, from };
+    },
+    async remove(a) {
+      if (a.cloud) await Cloud.call('DELETE', `/v1/artifacts/${encodeURIComponent(a.id)}`);
+      await this.removeLocal(a.id);
+      this._html.delete(a.id);
+    },
+    openCloudSettings() {
+      SettingsPanel.activeTab = 'cloud';
+      return SettingsPanel.open();
+    },
+
+    // ---- settings tab ------------------------------------------------------------
+    section() {
+      const box = el('section', { class: 'space-y-3' });
+      const paint = () => {
+        clear(box);
+        box.append(Form.sectionTitle('アーティファクト'));
+        const shared = Cloud.enabled() && this._view === 'shared';
+        box.append(el('p', { class: 'text-xs text-zinc-500' }, shared
+          ? '同じ同期サーバーのユーザーから共有された HTML の一覧です。タップすると、いま開いているページの上に表示します。相手が共有を停止するか HTML を削除すると、開けなくなります。'
+          : Cloud.enabled()
+          ? 'チャットで作成した HTML の一覧です。タップすると、いま開いているページの上に表示します。HTML は同期サーバーに保存されるため、同じアカウントの他のデバイスからも開け、元の会話を削除しても残ります。'
+          : 'チャットで作成した HTML の一覧です。タップすると、いま開いているページの上に表示します。HTML の本体は元の会話 (Agents API のセッション) にあるため、会話を削除すると、保持期限による自動削除も含めて、開けなくなります。「クラウド保存」にログインすると、HTML がサーバーに保存され、他のユーザーに共有できるようになります。'));
+        if (Cloud.enabled()) {
+          const tabs = el('div', { class: 'flex gap-2', role: 'tablist' });
+          for (const [id, label] of [['mine', '自分が作成'], ['shared', '共有された']]) {
+            const on = this._view === id;
+            const b = Form.btn(label, () => { this._view = id; paint(); }, on ? 'bg-indigo-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200');
+            b.setAttribute('role', 'tab');
+            b.setAttribute('aria-selected', String(on));
+            tabs.append(b);
+          }
+          box.append(tabs);
+        }
+        box.append(shared ? this.sharedList() : this.mineList());
+      };
+      paint();
+      return box;
+    },
+    // A searchable list that loads page by page. `fetch(before)` gives
+    // { items, next, extra? } (`extra`: entries of this device, on top of the
+    // first page), `row(item, changed)` a row; `changed(gone)` repaints after
+    // a row's item changed, or without it when it is gone.
+    list({ fetch, row, hay, empty, tsOf }) {
+      const wrap = el('div', { class: 'space-y-3' });
+      let items = [];
+      let next = null;
+      let loading = false;
+      let error = '';
+      const search = Form.input(this._query, (v) => { this._query = v; paint(); }, { type: 'search', placeholder: '絞り込み', enterkeyhint: 'search', autocomplete: 'off' });
+      const statusText = el('div', { class: 'flex-1 text-[11px] text-zinc-500' });
+      const refreshBtn = this.iconBtn('refresh', '再読み込み', () => load());
+      const errorEl = el('p', { class: 'text-xs text-red-600' });
+      const listEl = el('div', { class: 'divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden' });
+      const moreBtn = Form.btn('さらに表示', () => load({ more: true }), 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 w-full');
+      const paint = () => {
+        const words = this._query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const shown = items.filter((a) => { const h = hay(a).toLowerCase(); return words.every((w) => h.includes(w)); });
+        clear(listEl);
+        if (!shown.length) listEl.append(el('div', { class: 'p-8 text-center text-sm text-zinc-500' }, loading ? '読み込み中…' : words.length ? '一致する HTML はありません。' : empty));
+        for (const a of shown) {
+          listEl.append(row(a, (gone) => {
+            if (gone) items = items.filter((x) => x !== a);
+            paint();
+          }));
+        }
+        statusText.textContent = `${shown.length.toLocaleString()} 件${next ? ' (さらに古いものがあります)' : ''}${loading ? ' · 読み込み中…' : ''}`;
+        errorEl.textContent = error;
+        errorEl.style.display = error ? '' : 'none';
+        moreBtn.style.display = next && !loading ? '' : 'none';
+      };
+      const load = async ({ more = false } = {}) => {
+        if (loading) return;
+        loading = true;
+        error = '';
+        paint();
+        try {
+          const r = await fetch(more ? next : null);
+          const have = new Set(r.items.map((a) => a.id));
+          const base = more ? items : (r.extra || []);
+          items = base.filter((a) => !have.has(a.id)).concat(r.items).sort((a, b) => tsOf(b) - tsOf(a));
+          next = r.next;
+          error = r.error || '';
+        } catch (e) {
+          error = `読み込めませんでした: ${(e && e.message) || e}`;
+        }
+        loading = false;
+        paint();
+      };
+      wrap.append(search, el('div', { class: 'flex items-center gap-2' }, [statusText, refreshBtn]), errorEl, listEl, moreBtn);
+      load();
+      return { wrap, load };
+    },
+    iconBtn(name, label, onClick, cls = 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800') {
+      const b = el('button', { type: 'button', class: `w-9 h-9 shrink-0 rounded-full flex items-center justify-center aicx-tap ${cls}`, 'aria-label': label, title: label });
+      b.append(icon(name, 'w-4 h-4'));
+      b.addEventListener('click', onClick);
+      return b;
+    },
+    row({ title, meta, note, onOpen, actions }) {
+      const row = el('div', { class: 'flex items-center gap-1 p-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/50' });
+      const main = el('button', { type: 'button', class: 'flex-1 min-w-0 flex items-center gap-3 text-left aicx-tap' });
+      const text = el('div', { class: 'flex-1 min-w-0' });
+      text.append(
+        el('div', { class: 'text-sm font-medium truncate' }, title),
+        el('div', { class: 'text-xs text-zinc-500 truncate' }, meta.filter(Boolean).join(' · '))
+      );
+      if (note) text.append(el('div', { class: 'text-[11px] text-indigo-600 dark:text-indigo-300 truncate' }, note));
+      main.append(el('span', { class: 'shrink-0 w-8 h-8 rounded-full flex items-center justify-center bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300' }, [icon('window', 'w-4 h-4')]), text);
+      main.addEventListener('click', async () => {
+        if (main.disabled) return;
+        main.disabled = true;
+        main.style.opacity = '0.6';
+        try { await onOpen(); } catch (e) { UI.toast((e && e.message) || String(e), 'error'); }
+        main.disabled = false;
+        main.style.opacity = '';
+      });
+      row.append(main, ...actions);
+      return row;
+    },
+    mineList() {
+      const { wrap, load } = this.list({
+        empty: 'まだありません。チャットで AI が HTML を表示すると、ここに追加されます。',
+        tsOf: (a) => a.createdAt || 0,
+        hay: (a) => `${a.title || a.name}\n${a.host}`,
+        fetch: async (before) => {
+          if (!Cloud.enabled()) return { items: await this.local(), next: null };
+          // Failing to upload must not hide the list; what is left shows as
+          // 未送信.
+          let error = '';
+          if (!before) await this.flush().catch((e) => { error = `サーバーに保存できませんでした: ${this.explain(e).message || e}`; });
+          const extra = before ? [] : await this.local();
+          try {
+            const r = await this.fetchPage('artifacts', before);
+            return { items: r.items.map((a) => Object.assign(a, { cloud: true })), next: r.next, extra, error };
+          } catch (e) {
+            if (before) throw e;
+            return { items: extra, next: null, error: e.message };
+          }
+        },
+        row: (a, changed) => this.row({
+          title: a.title || a.name || 'HTML',
+          meta: [a.host, fmtDate(a.createdAt), a.bytes ? HtmlViewer.formatBytes(a.bytes) : '', !a.cloud && Cloud.enabled() ? '未送信' : ''],
+          note: a.share ? (a.share.audience === 'all' ? '共有中: サーバーの全員 (URL を知っている人)' : `共有中: ${a.share.count} 人`) : '',
+          onOpen: () => this.open(a),
+          actions: [
+            this.iconBtn('share', '共有', () => this.shareDialog(a, (share) => { a.cloud = true; a.share = share; changed(false); }),
+              a.share ? 'text-indigo-600 dark:text-indigo-300 hover:bg-zinc-100 dark:hover:bg-zinc-800' : undefined),
+            this.iconBtn('trash', '削除', async () => {
+              if (!await UI.confirm(`「${a.title || a.name || 'HTML'}」を一覧から削除しますか?${a.cloud ? `\n\nサーバーに保存した HTML も削除されます。${a.share ? '共有した相手も開けなくなります。' : ''}` : ''}`)) return;
+              try { await this.remove(a); changed(true); } catch (e) { UI.toast(`削除できませんでした: ${(e && e.message) || e}`, 'error'); }
+            }, 'text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/30')
+          ]
+        })
+      });
+      if (RemoteHistory.available()) {
+        const btn = Form.btn('過去の会話から取り込む', async () => {
+          if (btn.disabled) return;
+          btn.disabled = true;
+          const label = btn.textContent;
+          try {
+            const r = await this.importPast((n, all) => { btn.textContent = `会話を確認中… ${n} / ${all}`; });
+            UI.toast(`${r.added ? `HTML を ${r.added} 件追加しました` : '追加する HTML はありませんでした'}${r.failed ? ` (読み込めなかった会話 ${r.failed} 件)` : ''}`, r.failed ? 'error' : 'success');
+            await load();
+          } catch (e) {
+            UI.toast(`取り込めませんでした: ${(e && e.message) || e}`, 'error');
+          }
+          btn.textContent = label;
+          btn.disabled = false;
+        }, 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 w-full disabled:opacity-50');
+        wrap.append(el('div', { class: 'pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-2' }, [
+          el('p', { class: 'text-[11px] text-zinc-500' }, 'この一覧ができる前に作った HTML は、残っている会話から取り込めます。'), btn
+        ]));
+      }
+      return wrap;
+    },
+    sharedList() {
+      return this.list({
+        empty: 'まだありません。他のユーザーから共有された HTML が、ここに表示されます。',
+        tsOf: (s) => s.sharedAt || 0,
+        hay: (s) => `${s.title}\n${s.owner}`,
+        fetch: (before) => this.fetchPage('shares', before),
+        row: (s, changed) => this.row({
+          title: s.title,
+          meta: [`${s.owner} さんから`, fmtDate(s.sharedAt), HtmlViewer.formatBytes(s.bytes)],
+          onOpen: () => this.openShare(s.id),
+          actions: [this.iconBtn('close', '一覧から外す', async () => {
+            if (!await UI.confirm(`「${s.title}」を一覧から外しますか?\n\n共有用 URL を開くと、もう一度一覧に表示されます。`)) return;
+            try { await Cloud.call('DELETE', `/v1/shares/${encodeURIComponent(s.id)}`); changed(true); } catch (e) { UI.toast(`外せませんでした: ${(e && e.message) || e}`, 'error'); }
+          })]
+        })
+      }).wrap;
+    },
+
+    // ---- sharing -------------------------------------------------------------------
+    shareUrl(share) { return `${Cloud.url()}/s/${share.id}`; },
+    // Whom to share the artifact with, and its URL. `onChange` gets the share
+    // as it is afterwards ({ id, audience, count }, or null).
+    async shareDialog(a, onChange = () => {}) {
+      const { body, footer, close, overlay } = UI.modal({ title: 'HTML を共有', iconName: 'share', maxWidth: 'max-w-lg' });
+      const para = (t, cls = 'text-xs text-zinc-600 dark:text-zinc-300') => el('p', { class: `${cls} whitespace-pre-wrap` }, t);
+      const muted = 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200';
+      if (!Cloud.enabled()) {
+        body.append(para('共有するには、設定の「クラウド保存」で同期サーバーにログインしてください。共有できる相手は、同じサーバーに登録しているユーザーです。'));
+        footer.append(Form.btn('設定を開く', () => { close(); this.openCloudSettings(); }));
+        return;
+      }
+      const path = `/v1/artifacts/${encodeURIComponent(a.id)}`;
+      const notStored = (e) => e.status === 404 && e.data && e.data.error === 'artifact_not_found';
+      body.append(para('読み込み中…'));
+      let users;
+      let share;
+      try {
+        [users, share] = await Promise.all([
+          Cloud.call('GET', '/v1/users').then((r) => r.users || []),
+          Cloud.call('GET', `${path}/share`).then((r) => r.share, (e) => { if (notStored(e)) return null; throw e; })
+        ]);
+      } catch (e) {
+        clear(body);
+        body.append(para(`共有の準備ができませんでした: ${(this.explain(e) || e).message}`, 'text-xs text-red-600'));
+        return;
+      }
+      // Same name twice: tell them apart by when they registered.
+      const twice = new Set(users.map((u) => u.name).filter((n, i, all) => all.indexOf(n) !== i));
+      const picked = new Set(share && share.audience === 'users' ? share.users : []);
+      let audience = share ? share.audience : 'users';
+
+      const report = () => onChange(share ? { id: share.id, audience: share.audience, count: share.users.length } : null);
+      const run = (btn, fn) => async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try { await fn(); } catch (e) { UI.toast((this.explain(e) || e).message || String(e), 'error'); }
+        btn.disabled = false;
+      };
+      const paint = () => {
+        clear(body);
+        clear(footer);
+        body.append(el('div', { class: 'text-sm font-medium text-zinc-900 dark:text-zinc-100 break-words' }, a.title || a.name || 'HTML'));
+        if (share) {
+          const url = this.shareUrl(share);
+          const box = el('div', { class: 'space-y-2 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30' });
+          box.append(el('div', { class: 'text-xs font-semibold text-indigo-600 dark:text-indigo-300' }, '共有用 URL'));
+          const field = Form.input(url, () => {}, { readonly: true, 'aria-label': '共有用 URL' });
+          field.addEventListener('focus', () => field.select());
+          const btns = el('div', { class: 'flex flex-wrap gap-2' });
+          btns.append(Form.btn('URL をコピー', async () => {
+            const ok = await copyToClipboard(url);
+            UI.toast(ok ? '共有用 URL をコピーしました' : 'コピーできませんでした。URL を選択してコピーしてください', ok ? 'success' : 'error');
+          }));
+          if (typeof navigator.share === 'function') {
+            btns.append(Form.btn('アプリで送る', () => { navigator.share({ title: a.title || 'HTML', url }).catch(() => {}); }, muted));
+          }
+          box.append(field, btns, para('この URL を相手に送ってください。AI Chat Overlay でこのサーバーにログインしているブラウザで開くと、HTML が自動で表示されます。', 'text-[11px] text-zinc-600 dark:text-zinc-300'));
+          body.append(box);
+        }
+
+        const name = `aicx-share-${uid()}`;
+        const radio = (value, label) => {
+          const input = el('input', { type: 'radio', name, class: 'w-4 h-4 shrink-0' });
+          input.checked = audience === value;
+          input.addEventListener('change', () => { audience = value; paintUsers(); });
+          return el('label', { class: 'flex items-center gap-2 text-sm text-zinc-800 dark:text-zinc-100 cursor-pointer py-1' }, [input, el('span', {}, label)]);
+        };
+        const list = el('div', { class: 'space-y-1 pl-6 max-h-64 overflow-y-auto aicx-scroll' });
+        const paintUsers = () => {
+          clear(list);
+          list.style.display = audience === 'users' ? '' : 'none';
+          if (!users.length) list.append(para('このサーバーには、まだほかのユーザーが登録していません。', 'text-xs text-zinc-500'));
+          for (const u of users) {
+            const label = twice.has(u.name) ? `${u.name} (${fmtDate(u.createdAt)} 登録)` : u.name;
+            const row = Form.checkbox(label, picked.has(u.id), (on) => { if (on) picked.add(u.id); else picked.delete(u.id); });
+            row.classList.add('py-2');
+            list.append(row);
+          }
+        };
+        body.append(el('div', {}, [
+          el('div', { class: 'text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1' }, '共有する相手'),
+          radio('users', '選んだユーザーだけ'), list,
+          radio('all', 'このサーバーの全員 (URL を知っている人)')
+        ]));
+        paintUsers();
+        body.append(para('相手には HTML の内容・タイトルと、あなたの表示名が見えます。会話の内容は共有されません。', 'text-[11px] text-zinc-500'));
+
+        if (share) {
+          const stop = Form.btn('共有を停止', null, 'bg-red-600 text-white disabled:opacity-50');
+          stop.addEventListener('click', run(stop, async () => {
+            await Cloud.call('DELETE', `${path}/share`);
+            share = null;
+            report();
+            paint();
+            UI.toast('共有を停止しました', 'success');
+          }));
+          footer.append(stop);
+        }
+        const save = Form.btn(share ? '共有相手を変更' : '共有する', null, `${share ? muted : 'bg-indigo-600 text-white'} disabled:opacity-50`);
+        save.addEventListener('click', run(save, async () => {
+          if (audience === 'users' && !picked.size) { UI.toast('共有する相手を選んでください', 'error'); return; }
+          const first = !share;
+          const send = () => Cloud.call('PUT', `${path}/share`, audience === 'all' ? { audience } : { audience, users: [...picked] });
+          let r;
+          try {
+            r = await send();
+          } catch (e) {
+            if (!notStored(e)) throw e;
+            // Not on the Worker yet (made earlier, or its upload failed).
+            await this.upload(a, await this.htmlOf(a));
+            await this.removeLocal(a.id);
+            r = await send();
+          }
+          share = r.share;
+          report();
+          if (!overlay.isConnected) return;
+          paint();
+          body.scrollTop = 0;
+          UI.toast(first ? '共有しました。URL を相手に送ってください' : '共有相手を変更しました', 'success');
+        }));
+        footer.append(save);
+      };
+      paint();
+    },
+
+    // ---- a share's URL ---------------------------------------------------------------
+    // Called at startup and after signing in: on a share's page of the Worker
+    // this device is signed in to, opens the shared HTML. On another Worker's
+    // (or when signed out) says what is missing — that page is recognized by
+    // a meta tag any site could carry, so nothing of the user's goes to it or
+    // is shown on it.
+    _sharePage: null,
+    async bootShare() {
+      const m = this.SHARE_PATH_RE.exec(location.pathname);
+      if (!m) return;
+      const mine = Cloud.enabled() && location.origin === Cloud.url();
+      if (!mine && !document.querySelector('meta[name="aicx-page"][content="share"]')) return;
+      await UI.ensureTailwindLoaded();
+      if (this._sharePage) this._sharePage.remove();
+      const card = el('div', { class: 'w-full max-w-lg space-y-3 text-zinc-900 dark:text-zinc-100' });
+      // Under the FAB (z-index 10): it covers the page's own text, which is
+      // for browsers without this script.
+      this._sharePage = el('div', {
+        class: 'fixed inset-0 aicx-panel aicx-scroll overflow-y-auto bg-white dark:bg-zinc-900 flex items-center justify-center p-4',
+        style: { zIndex: 5 }
+      }, [card]);
+      UI.root.appendChild(this._sharePage);
+      const say = (title, text, ...more) => {
+        clear(card);
+        card.append(el('div', { class: 'text-base font-semibold' }, title));
+        if (text) card.append(el('p', { class: 'text-sm text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap' }, text));
+        card.append(...more);
+      };
+      if (!mine) {
+        say('共有された HTML', `開くには、このサーバー (${location.origin}) にログインしてください。${Cloud.enabled() ? 'このデバイスは、いま別のサーバーにログインしています。' : 'ログインすると、HTML が自動で表示されます。'}`,
+          Form.btn('クラウド保存の設定を開く', () => this.openCloudSettings()));
+        return;
+      }
+      say('共有された HTML を開いています…');
+      try {
+        const { share, html, from } = await this.openShare(m[1]);
+        say('共有された HTML', from, AgentsMode.renderHtmlCard({ html, title: share.title }));
+      } catch (e) {
+        say('開けませんでした', (e && e.message) || String(e), Form.btn('再試行', () => this.bootShare()));
+      }
+    }
+  };
+
+  // =========================================================================
   // 15. UI: Settings Panel
   // =========================================================================
   // -------------------------------------------------------------------------
@@ -12949,6 +13583,7 @@ textarea { resize: none; }
     TABS: [
       { id: 'general', label: '一般' },
       { id: 'history', label: '会話履歴' },
+      { id: 'artifacts', label: 'アーティファクト' },
       { id: 'prompts', label: 'プロンプト' },
       { id: 'domains', label: 'ドメイン' },
       { id: 'agents',  label: 'Agents API' },
@@ -12972,7 +13607,7 @@ textarea { resize: none; }
       const updateTabStyles = () => {
         for (const [id, btn] of Object.entries(tabButtons)) {
           const active = this.activeTab === id;
-          btn.className = `flex-1 min-w-[80px] px-3 py-2.5 text-sm whitespace-nowrap border-b-2 transition aicx-tap ${active ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 font-medium' : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200'}`;
+          btn.className = `grow shrink-0 min-w-[80px] px-3 py-2.5 text-sm whitespace-nowrap border-b-2 transition aicx-tap ${active ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 font-medium' : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200'}`;
         }
       };
 
@@ -13009,6 +13644,9 @@ textarea { resize: none; }
           break;
         case 'history':
           body.append(AllHistory.section());
+          break;
+        case 'artifacts':
+          body.append(Artifacts.section());
           break;
         case 'prompts':
           body.append(this.sectionGlobalPrompt(), this.sectionUserscriptPrompt(), this.sectionAutoMode(), this.sectionPageExtract(), this.sectionGlobalTemplates());
@@ -13518,7 +14156,7 @@ textarea { resize: none; }
       const box = el('section', { class: 'space-y-3' });
       box.append(Form.sectionTitle('クラウド保存 (Cloudflare Workers)'));
       box.append(el('p', { class: 'text-xs text-zinc-500' },
-        '会話の本文と添付ファイルを、自分で用意した Cloudflare Worker (D1 + R2) に保存します。UserScript マネージャーのストレージには一覧などの小さな情報だけが残るため、履歴が増えてもページの読み込みが重くなりません。会話は開いたときに読み込まれ、同じアカウントの他のデバイスからも見えます。設定 (API キー・GitHub トークン・ドメイン別設定を含む) も同期されます。Worker の作り方はリポジトリの worker/README.md を参照してください。'));
+        '会話の本文と添付ファイル、チャットで作った HTML を、自分で用意した Cloudflare Worker (D1 + R2) に保存します。UserScript マネージャーのストレージには一覧などの小さな情報だけが残るため、履歴が増えてもページの読み込みが重くなりません。会話は開いたときに読み込まれ、同じアカウントの他のデバイスからも見えます。設定 (API キー・GitHub トークン・ドメイン別設定を含む) も同期されます。作った HTML は、同じサーバーのほかのユーザーに共有できます。Worker の作り方はリポジトリの worker/README.md を参照してください。'));
       if (!SecretKV.available() || !_gmXhr) {
         box.append(el('p', { class: 'text-xs text-red-600' }, 'この環境では GM ストレージまたは GM_xmlhttpRequest が使えないため、クラウド保存を利用できません。'));
         return box;
@@ -13604,7 +14242,7 @@ textarea { resize: none; }
 
         const reg = el('div', { class: 'space-y-2 p-3 rounded-lg border border-zinc-200 dark:border-zinc-700' });
         reg.append(el('div', { class: 'text-xs font-semibold text-zinc-700 dark:text-zinc-200' }, '新規登録 (招待コード)'));
-        reg.append(el('p', { class: 'text-[11px] text-zinc-500' }, 'Worker の管理者から受け取った招待コードと、表示名を入力してください。登録すると、あなた専用の保存領域とアクセストークンが作られます。'));
+        reg.append(el('p', { class: 'text-[11px] text-zinc-500' }, 'Worker の管理者から受け取った招待コードと、表示名を入力してください。登録すると、あなた専用の保存領域とアクセストークンが作られます。表示名は、HTML を共有する相手を選ぶときなどに、このサーバーのほかのユーザーに見えます。'));
         const invite = Form.input('', () => {}, { placeholder: '招待コード', type: 'password', autocomplete: 'off' });
         const name = Form.input('', () => {}, { placeholder: '表示名 (例: 山田)' });
         const regBtn = Form.btn('登録してこのデバイスで使う', null, 'bg-indigo-600 text-white disabled:opacity-50');
@@ -13651,7 +14289,7 @@ textarea { resize: none; }
       info.append(el('p', {}, '「一般」タブの Claude API キーを使います。料金はトークン代と、エージェントが動いている間のサンドボックス稼働料金 ($0.08/時間) です。待機中は稼働料金はかかりません。'));
       info.append(el('p', {}, '会話の記録 (共有したページ内容・添付ファイル・作成したスクリプトを含む) は Anthropic 側のセッションに保存され、このデバイスには会話の一覧情報だけを保存します。同じワークスペースの API キーを使う他のデバイスからも、メニューや会話履歴から開けます。チャットを削除するとセッションも削除されます。'));
       info.append(el('p', {}, 'エージェントは、サンドボックスで撮ったスクリーンショットや Web 上の画像をチャット画面に表示できます (show_image ツール)。サンドボックスの画像は Anthropic の Files API に保存され、チャットを削除すると一緒に削除されます。Web 上の画像は、このブラウザから Cookie を送らずに取得します。'));
-      info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・コピー・保存できます。'));
+      info.append(el('p', {}, 'エージェントは、作った HTML (操作できるグラフや計算ツールなど) を開いているページの上に画面いっぱいに表示できます (show_html ツール)。HTML は sandbox 化された iframe で動き、このページの内容や Cookie にはアクセスできません。サイトのセキュリティ設定 (CSP) によっては、HTML 内のスクリプトが動かないことがあります。チャットに残るカードから、もう一度表示・共有・コピー・保存できます。作った HTML は「アーティファクト」タブにもまとまります。'));
       info.append(el('p', {}, 'HTML は Tailwind CSS でスタイルを付け、画像は HTML の中に埋め込むよう指示しています。エージェントは必要に応じて端末の情報 (端末の種類・画面と表示領域の大きさ・ダークモードの設定・言語など) を取得し (get_device_info ツール)、スマートフォンならスマホ向けのレイアウトで HTML を作ります。端末の情報は Anthropic の API に送られます。'));
       info.append(el('p', {}, '図やグラフは Canvas / WebGL で描き、美しさと高いパフォーマンス (なめらかな動き・軽い表示) を両立するよう指示しています。エージェントは、プロが作った同種の図を Web で探して参考にすることがあり、その場合は参考にしたページを回答で伝えます。'));
       info.append(el('p', {}, `サンドボックスには、標準で入っている Node.js・Python・curl などに加えて、次のパッケージを入れます: ${Object.entries(AgentsMode.ENV_PACKAGES).map(([k, v]) => `${k} (${v.join(', ')})`).join('、')}。このアプリで作成済みの環境には次に新しい会話を始めたときに追加し、作成済みの会話のサンドボックスは変わりません。このアプリ以外で作成した環境は変更しません。`));
@@ -14290,6 +14928,8 @@ textarea { resize: none; }
       // of this tab opens here (one small read when there is none).
       .then(() => AllHistory.boot())
       .catch((e) => console.warn('[aicx] could not open the conversation from history:', e));
+    // The page of a shared HTML (its URL alone tells): open the HTML.
+    Artifacts.bootShare().catch((e) => console.warn('[aicx] could not open the shared HTML:', e));
     // Settings changed on another device, when the last sync is old. In the
     // background, after the page has settled: the page never waits on it.
     if (SettingsSync.enabled()) {
