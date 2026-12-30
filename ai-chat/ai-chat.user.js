@@ -2,7 +2,7 @@
 // @name         AI Chat Overlay
 // @name:ja      AI チャット オーバーレイ
 // @namespace    https://github.com/ym/userscripts/ai-chat
-// @version      3.8.0
+// @version      3.8.1
 // @description  Floating AI chat (Gemini / Claude) with page context, per-domain history and settings (optionally kept in your own Cloudflare Worker — history loaded on demand, settings cached locally — and synced across devices, per user), templates, an agentic UserScript authoring mode with secret-Gist publishing, and a page automation mode in which the AI operates the page (click, type, navigate) and carries on across page loads, handing steps like password entry back to the user. Claude and Gemini chats can optionally run on their Agents APIs (cloud sandbox, server-side runs, shared across devices). Optimized for iOS Safari.
 // @description:ja Webページの内容を文脈として Gemini / Claude と対話できるオーバーレイ AI チャット。ページを解析して Tampermonkey 向け UserScript を作る「UserScript 作成モード」と、AI がページを操作する「自動操作モード」を搭載。自動操作はクリック・入力・ページ移動を行い、ページが切り替わっても同じタブで続行し、パスワード入力などはユーザーに依頼する。作ったスクリプトはシークレット Gist に公開して URL からインストール・自動更新できる。Claude と Gemini のチャットは Agents API でも実行でき、その場合はクラウドのサンドボックスを使って作業し、会話を他のデバイスからも開ける。ドメインごとの履歴・テンプレート対応。履歴と設定は自分の Cloudflare Worker (D1 + R2) に保存でき (履歴は必要なときだけ読み込み、設定はローカルにキャッシュ)、ユーザーごとに分けてデバイス間で同期できる。iOS Safari 最適化。
 // @author       ym
@@ -1179,7 +1179,7 @@
       else if (/\bultra\b/i.test(s)) tier = 'U';
       else if (/\bnano\b/i.test(s)) tier = 'N';
       // Gemini 4 names its tiers: "gemini-4-carbon" → "4 Carbon".
-      else if (ver && /^\d+-(carbon|neon|hydrogen|argon)\b/i.test(s)) tier = ` ${s.replace(/^\d+-([a-z])([a-z]+).*$/i, (_, a, b) => a.toUpperCase() + b)}`;
+      else if (ver && /^\d+-(helium|carbon|neon|hydrogen|argon)\b/i.test(s)) tier = ` ${s.replace(/^\d+-([a-z])([a-z]+).*$/i, (_, a, b) => a.toUpperCase() + b)}`;
       const out = ver + tier;
       return out || s.slice(0, 6).toUpperCase();
     },
@@ -2366,9 +2366,10 @@
   const GEMINI_AGENT_BASE = 'antigravity-preview-09-2026';
   // The models the base agent runs, with their list prices in USD per 1M
   // tokens: [input, output including thinking, cached input]. The 3.x Flash
-  // prices are those in effect from 2027-01-01.
+  // prices are those in effect from 2027-01-01. `also`: other ids the Models
+  // API lists the model under, which the agent answers with a 404.
   const GEMINI_AGENT_MODELS = [
-    { id: 'gemini-helium', display: 'Gemini Helium', price: [1.5, 7.5, 0.075] },
+    { id: 'gemini-helium', display: 'Gemini Helium', price: [1.5, 7.5, 0.075], also: ['gemini-4-helium'] },
     { id: 'gemini-4-carbon', display: 'Gemini Carbon', price: [4, 20, 0.2] },
     { id: 'gemini-4-neon', display: 'Gemini Neon', price: [3, 15, 0.15] },
     { id: 'gemini-4-hydrogen', display: 'Gemini Hydrogen', price: [1.5, 7.5, 0.075] },
@@ -2396,7 +2397,12 @@
     owns(sid) { return String(sid || '').startsWith(this.ID_PREFIX); },
     ownsFile(id) { return String(id || '').startsWith(this.FILE_PREFIX); },
     available() { return typeof fetch === 'function' || !!_gmXhr; },
-    supportsModel(id) { return GEMINI_AGENT_MODELS.some((m) => m.id === id); },
+    // The id the agent knows a model by ('' when it does not run it).
+    agentModel(id) {
+      const m = GEMINI_AGENT_MODELS.find((x) => x.id === id || (x.also || []).includes(id));
+      return m ? m.id : '';
+    },
+    supportsModel(id) { return !!this.agentModel(id); },
     _sleep(ms) { return new Promise((r) => setTimeout(r, ms)); },
 
     // ---- transport -----------------------------------------------------------
@@ -8146,8 +8152,8 @@ ${groups}
     // own choice; empty effort = the API's default).
     modelOf(conv, mode) {
       if (conv && conv.agent && conv.agent.model) return conv.agent.model;
-      if (this.kindOf(conv, mode) === 'chat') return Store.settings.model || '';
-      return Store.settings.agentsModel || DEFAULT_SETTINGS.agentsModel;
+      const id = this.kindOf(conv, mode) === 'chat' ? Store.settings.model || '' : Store.settings.agentsModel || DEFAULT_SETTINGS.agentsModel;
+      return GeminiAgentsAPI.agentModel(id) || id;
     },
     effortOf(conv, mode) {
       if (conv && conv.agent && conv.agent.model) return conv.agent.effort || '';
@@ -13002,6 +13008,13 @@ ${groups}
           };
           modelPopover.append(item(plainApi, 'このデバイスに保存', !on, () => pickEngine(false)));
           modelPopover.append(item('Agents API', AgentsMode.ownerId() ? 'サーバーに保存・自分の他のデバイスからも開ける' : 'サーバーに保存', on, () => pickEngine(true)));
+        }
+
+        // Without the choice, say why: the Models API lists many more Gemini
+        // models than the agent runs.
+        if (!isUserscript && !isAuto && current && Providers.of(current) === 'gemini' && !AgentsMode.supportsModel(current)) {
+          modelPopover.append(head('実行方式'), el('div', { class: 'text-[11px] text-zinc-500 px-3 py-2' },
+            `${current} は Agents API に対応していないため、Gemini API で実行します。Agents API で使えるのは ${GEMINI_AGENT_MODELS.map((m) => m.display.replace(/^Gemini /, '')).join(' / ')} です。`));
         }
 
         // This chat's effort (Claude effort / Gemini thinking level), offering
